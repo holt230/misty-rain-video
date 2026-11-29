@@ -21,6 +21,13 @@ test('仙逆真实目录：连载月份和臻彩标记不丢正片，错年、�
  assert.deepEqual(usable.resources[0].verification.selectedFids,['e168']);assert.equal(usable.resources[0].archivePreparation,undefined);
  const packed=await check('X 嫌你 4K 臻彩 更新至154集','X 嫌你 4K 臻彩 更新至168集',[zip],{...source,source:'quark4k'});
  assert.equal(packed.resources[0].archivePreparation.archiveFid,'z168');assert.equal(packed.resources[0].verification,undefined);
+ const annualPost={...source,title:'【国漫】仙逆 年番 (2024) 4K 夸克下载',workTitle:'仙逆 年番',year:'2024',source:'quark4k',latestEpisode:169};
+ const zip169={...zip,fid:'z169',name:'169.zip',episodeNumber:169};
+ for(const query of ['仙逆','仙逆 年番']){
+  const found=await verifySearchResults([annualPost],options({title:query,category:'anime',episode:169,
+   inspect:async()=>({title:'X 嫌你 4K 臻彩 更新至168集',videoCount:0,entries:[{fid:'root',name:'X 嫌你 4K 臻彩 更新至169集',isDirectory:true},zip169]})}));
+  assert.equal(found.resources[0].archivePreparation.archiveFid,'z169');
+ }
  for(const bad of [await check('不相关2026-7','不相关2026-7',[video]),await check('仙尼2026','仙尼2026',[video]),await check('仙尼2026-7','仙尼2026-7',[{...video,name:'E168 2026.mkv'}]),await check('仙尼2026-7','仙尼2026-7',[{...video,name:'E168 预告.mkv'}]),await check('仙尼2026-7','仙尼2026-7',[video],{...source,source:'unknown'})])assert.deepEqual(bad.resources,[]);
 });
 
