@@ -27,8 +27,8 @@ const error = message => Object.assign(new Error(message), { statusCode: 502, co
 export const missingEpisode = (message = '本集暂未收录弹幕，可稍后再试或查看作品是否选对') =>
   Object.assign(new Error(message), { statusCode: 404, code: 'DANMAKU_EPISODE_NOT_FOUND' });
 export function validateWorkId(id) {
-  const direct = String(id).match(/^qq:2:([A-Za-z0-9]{15})$/);
-  if (direct) return { category: '2', id: direct[1], provider: 'qq' };
+  const direct = String(id).match(/^qq:([24]):([A-Za-z0-9]{15})$/);
+  if (direct) return { category: direct[1], id: direct[2], provider: 'qq' };
   const match = String(id).match(/^([1-4]):([A-Za-z0-9]{5,40})$/);
   if (!match) throw Object.assign(new Error('作品编号无效'), { statusCode: 400 });
   return { category: match[1], id: match[2] };
@@ -72,6 +72,11 @@ export class DanmakuCatalog {
       if (!secondary.length && primaryError) throw error('作品目录连接失败，请稍后重试');
       return [...primaryResults, ...secondary];
     });
+  }
+  async searchFallback(query) {
+    const keyword = text(query);
+    if (!keyword || keyword.length > 100) return [];
+    return this.cached(`search-fallback:${keyword}`, () => this.tencent.search(keyword));
   }
   async details(workId) {
     const { category, id, provider } = validateWorkId(workId);
