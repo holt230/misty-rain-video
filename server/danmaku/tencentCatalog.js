@@ -6,6 +6,10 @@ const EPISODES_URL = 'https://pbaccess.video.qq.com/trpc.universal_backend_servi
 const text = value => String(value || '').replace(/<[^>]*>/g, '').trim().slice(0, 160);
 const unavailable = () => Object.assign(new Error('备用作品目录暂不可用，请稍后重试'), { code: 'DANMAKU_CATALOG_UNAVAILABLE', statusCode: 502 });
 const modules = data => (data.module_list_datas || []).flatMap(group => group.module_datas || []);
+const tencentCategories = {
+  '电视剧': { category: '2', categoryLabel: '电视剧' },
+  '动漫': { category: '4', categoryLabel: '动漫' }
+};
 
 export function parseTencentWorks(result) {
   if (result?.ret !== 0 || !result.data) throw unavailable();
@@ -15,8 +19,9 @@ export function parseTencentWorks(result) {
   for (const item of items) {
     const info = item.videoInfo;
     const cid = String(item.doc?.id || '');
-    // 搜索同时包含解说、短视频和外站结果，只接入明确的腾讯电视剧专辑。
-    if (item.doc?.dataType !== 2 || info?.typeName !== '电视剧' || !/^[A-Za-z0-9]{15}$/.test(cid)) continue;
+    const categoryInfo = tencentCategories[info?.typeName];
+    // 搜索同时包含解说、短视频和外站结果，只接入明确的腾讯电视剧或动漫专辑。
+    if (item.doc?.dataType !== 2 || !categoryInfo || !/^[A-Za-z0-9]{15}$/.test(cid)) continue;
     const sites = [...(info.episodeSites || []), ...(info.playSites || [])];
     if (!sites.some(site => site.enName === 'qq' && site.episodeInfoList?.some(episode => {
       if (!/^[A-Za-z0-9]{11}$/.test(episode.id)) return false;
@@ -27,8 +32,8 @@ export function parseTencentWorks(result) {
     }))) continue;
     const title = text(info.title);
     if (!title) continue;
-    const id = `qq:2:${cid}`;
-    works.set(id, { id, title, year: /^\d{4}$/.test(String(info.year)) ? String(info.year) : '', category: '2', categoryLabel: '电视剧', platforms: ['qq'] });
+    const id = `qq:${categoryInfo.category}:${cid}`;
+    works.set(id, { id, title, year: /^\d{4}$/.test(String(info.year)) ? String(info.year) : '', ...categoryInfo, platforms: ['qq'] });
   }
   return [...works.values()].slice(0, 15);
 }
@@ -110,9 +115,11 @@ export class TencentCatalog {
     }
     const episodes = [...unique.values()].filter(episode => !ambiguous.has(episode.number)).sort((a, b) => a.number - b.number);
     const known = this.works.get(workId);
+    const category = known?.category || (workId.startsWith('qq:4:') ? '4' : '2');
+    const categoryLabel = known?.categoryLabel || (category === '4' ? '动漫' : '电视剧');
     // 重启后仍能按已保存的专辑 ID 读取，不依赖再次搜索网盘中的别名。
-    const title = known?.title || text(episodes[0]?.title.replace(/\s+第\s*\d+\s*集.*$/, ''));
+    const title = known?.title || text(episodes[0]?.title.replace(/\s+第\s*\d+\s*[集话].*$/, ''));
     if (!title || !episodes.length) throw unavailable();
-    return { id: workId, title, year: known?.year || '', category: '2', categoryLabel: '电视剧', episodes };
+    return { id: workId, title, year: known?.year || '', category, categoryLabel, episodes };
   }
 }

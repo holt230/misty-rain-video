@@ -154,6 +154,77 @@ test('分页按服务端目录读取，保留缺集并对冲突集号拒绝猜�
 
 test('备用目录 ID 严格限制为腾讯专辑，异常响应不会作为空成功', () => {
   assert.deepEqual(validateWorkId(workId), { provider: 'qq', category: '2', id: 'mzc00200xqdobf5' });
+  assert.deepEqual(validateWorkId('qq:4:mzc00200aaogpgh'), { provider: 'qq', category: '4', id: 'mzc00200aaogpgh' });
   for (const id of ['qq:2:../../secret', 'qq:2:https://evil.com', 'qq:3:mzc00200xqdobf5']) assert.throws(() => validateWorkId(id));
   assert.throws(() => parseTencentWorks({ ret: 0, data: {} }), { code: 'DANMAKU_CATALOG_UNAVAILABLE' });
+});
+
+test('主目录动漫缺最新集时按片名与年份回退到腾讯动漫目录，同片存在该集时不额外请求腾讯', async t => {
+  const animeCid = 'mzc00200aaogpgh';
+  const animeWorkId = `qq:4:${animeCid}`;
+  const animeInput = { mediaKey: 'xianni', title: '仙逆', category: 'anime', episodeNumber: 1, episodeTitle: '第1集' };
+  const calls = [];
+  let tencentYear = 2023;
+  const request = async url => {
+    calls.push(url);
+    if (url.includes('api.so.360kan.com/index')) {
+      return response({ code: 0, data: { longData: { rows: [{
+        cat_id: '4', en_id: 'PkbpaZ7nMYSzDD', titleTxt: '仙逆', year: '2023',
+        playlinks: { qq: 'https://v.qq.com/x/cover/mzc00200aaogpgh/k00478e5v7u.html' }
+      }] } } });
+    }
+    if (url.includes('api.web.360kan.com/v1/detail')) {
+      return response({ data: {
+        title: '仙逆', pubdate: '2023-09-25',
+        allepidetail: { qq: [{ playlink_num: 1, name: '第1集', url: 'https://v.qq.com/x/cover/mzc00200aaogpgh/k00478e5v7u.html' }] }
+      } });
+    }
+    if (url.includes('MbSearch')) {
+      return response({ ret: 0, data: { normalList: { itemList: [{
+        doc: { id: animeCid, dataType: 2 },
+        videoInfo: {
+          title: '仙逆', typeName: '动漫', year: tencentYear,
+          episodeSites: [{ enName: 'qq', episodeInfoList: [{ id: 'z41031ka6k8', url: `https://v.qq.com/x/cover/${animeCid}/z41031ka6k8.html` }] }]
+        }
+      }] } } });
+    }
+    if (url.includes('GetPageData')) {
+      return response({ ret: 0, data: { module_list_datas: [{ module_datas: [{ item_data_lists: { item_datas: [
+        { item_params: { cid: animeCid, title: '1', play_title: '仙逆 第1话', vid: 'k00478e5v7u', is_trailer: '0' } },
+        { item_params: { cid: animeCid, title: '169', play_title: '仙逆 第169话', vid: 'z41031ka6k8', is_trailer: '0' } },
+        { item_params: { cid: animeCid, title: '170', play_title: '仙逆 第170话', vid: 'a4103999999', is_trailer: '0' } }
+      ] } }] }] } });
+    }
+    throw Error(`unexpected URL: ${url}`);
+  };
+
+  // 第 1 集主目录已有，不请求腾讯搜索；主目录缺第 169 集时才回退到腾讯动漫目录。
+  const dir = directory(t);
+  let service = new DanmakuService(dir, { catalog: new DanmakuCatalog(request), providers: new DanmakuProviders(request) });
+  const ep1 = await service.match('alice', animeInput);
+  assert.equal(ep1.selected.workId, '4:PkbpaZ7nMYSzDD');
+  assert.equal(calls.filter(url => url.includes('MbSearch')).length, 0);
+
+  const ep169 = await service.match('alice', { ...animeInput, episodeNumber: 169, episodeTitle: '第169集' });
+  assert.equal(ep169.status, 'matched');
+  assert.equal(ep169.selected.workId, animeWorkId);
+  assert.equal(ep169.selected.id, 'z41031ka6k8');
+  assert.equal(ep169.selected.title, '仙逆');
+  assert.equal(calls.filter(url => url.includes('MbSearch')).length, 1);
+
+  // 重启后记住 qq:4:...，后续集数直接从腾讯详情定位，不再搜腾讯。
+  service = new DanmakuService(dir, { catalog: new DanmakuCatalog(request), providers: new DanmakuProviders(request) });
+  const ep170 = await service.match('alice', { ...animeInput, title: '仙逆 年番', episodeNumber: 170, episodeTitle: '第170集' });
+  assert.equal(ep170.selected.workId, animeWorkId);
+  assert.equal(ep170.selected.id, 'a4103999999');
+  assert.equal(ep170.selected.title, '仙逆');
+  assert.equal(calls.filter(url => url.includes('MbSearch')).length, 1);
+
+  // 年份不一致的同名腾讯动漫不会错误匹配。
+  tencentYear = 2020;
+  const mismatchService = new DanmakuService(directory(t), { catalog: new DanmakuCatalog(request), providers: new DanmakuProviders(request) });
+  await assert.rejects(
+    mismatchService.match('alice', { ...animeInput, episodeNumber: 169, episodeTitle: '第169集' }),
+    { code: 'DANMAKU_EPISODE_NOT_FOUND' }
+  );
 });

@@ -56,7 +56,25 @@ export class DanmakuService {
     if (unavailable) throw Object.assign(new Error('作品已找到，弹幕来源暂时连接失败，请重试', { cause: unavailable }), {
       code: 'DANMAKU_SOURCE_UNAVAILABLE', statusCode: 502
     });
+    const fallback = await this.fallbackWork(input, workId);
+    if (fallback) return fallback;
     throw missingEpisode();
+  }
+  async fallbackWork(input, workId) {
+    const { category, provider } = validateWorkId(workId);
+    if (provider === 'qq' || (category !== '2' && category !== '4') || typeof this.catalog.searchFallback !== 'function') return null;
+    const details = typeof this.catalog.details === 'function' ? await this.catalog.details(workId).catch(() => null) : null;
+    const title = details?.title || input.title;
+    let candidates;
+    try { candidates = await this.catalog.searchFallback(title); } catch { return null; }
+    const year = details?.year;
+    const dated = year ? automaticWork({ ...input, title: `${title} ${year}` }, candidates) : null;
+    const matched = dated || automaticWork(
+      { ...input, title },
+      candidates.filter(item => !year || !item.year || item.year === year)
+    );
+    if (!matched) return null;
+    try { return await this.source(input, matched.id, 'qq'); } catch { return null; }
   }
   async match(user, raw) {
     const input = validateInput(raw);
@@ -66,14 +84,16 @@ export class DanmakuService {
     if (!input.query && saved?.workId) {
       // Keep the confirmed work identity when an episode disappears from one platform.
       const selected = await this.sourceForWork(input, saved.workId, saved.platform);
-      if (selected.platform !== saved.platform) write(this.mappingPath(user, input.mediaKey), { ...saved, platform: selected.platform });
+      if (selected.workId !== saved.workId || selected.platform !== saved.platform) {
+        write(this.mappingPath(user, input.mediaKey), { ...saved, workId: selected.workId, platform: selected.platform });
+      }
       return { selected, candidates: [], status: 'matched' };
     }
     const candidates = await this.catalog.search(input.query || input.title);
     const exact = input.query ? null : automaticWork(input, candidates);
     if (exact) {
       const selected = await this.sourceForWork(input, exact.id);
-      write(this.mappingPath(user, input.mediaKey), { workId: exact.id, platform: selected.platform, episodes: saved?.episodes || {} });
+      write(this.mappingPath(user, input.mediaKey), { workId: selected.workId, platform: selected.platform, episodes: saved?.episodes || {} });
       return { selected, candidates, status: 'matched' };
     }
     return { selected: null, candidates, status: candidates.length ? 'choose' : 'missing' };
@@ -92,7 +112,7 @@ export class DanmakuService {
       saved.episodes ||= {};
       saved.episodes[`${input.episodeNumber}:${input.episodeTitle}`] = selected;
       const keys = Object.keys(saved.episodes); if (keys.length > 500) delete saved.episodes[keys[0]];
-    } else { saved.workId = input.workId; saved.platform = selected.platform; saved.episodes = {}; }
+    } else { saved.workId = selected.workId; saved.platform = selected.platform; saved.episodes = {}; }
     write(file, saved);
     return selected;
   }
