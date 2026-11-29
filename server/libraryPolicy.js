@@ -100,7 +100,12 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
     && ['erxiaopan', 'quark4k'].includes(publication.source));
   const titles = [work.title, postedTitle, ...(trusted ? publication.workTitleAliases || [] : [])].filter(Boolean).flatMap(workTitleKeys);
   const named = text => titles.some(title => titleMatches(title, text) || titleMatches(title, text.replace(seasonMarker, '')));
-  const postedReadings = work.category === 'anime' ? workTitleKeys(postedTitle) : [postedTitle];
+  const postedReadings = work.category === 'anime'
+    ? [...new Set([postedTitle, work.title].filter(Boolean).flatMap(value => {
+      const base = String(value).replace(/\s*年番$/u, '').trim();
+      return [...workTitleKeys(value), ...(base && base !== value ? workTitleKeys(base) : [])];
+    }))]
+    : [postedTitle];
   const releaseDirectoryTitles = new Map();
   const datedDirectoryTitle = name => {
     if (!trusted || work.category !== 'anime' || !animeReleaseMonth.test(name)) return name;
