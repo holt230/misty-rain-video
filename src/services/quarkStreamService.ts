@@ -1,4 +1,5 @@
 import { authFetch } from './authService';
+import type { PlayerPreferences } from './playerPreferencesService';
 
 export interface QuarkEpisode {
   fid: string;
@@ -87,6 +88,7 @@ export interface QuarkPlaybackSession {
   sessionId: string;
   title: string;
   episodes: QuarkEpisode[];
+  preferences?: PlayerPreferences;
 }
 
 export interface PreparedPlayback {

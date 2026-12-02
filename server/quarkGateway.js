@@ -1317,6 +1317,16 @@ export class QuarkGateway {
       savedFid = directSource.savedFid;
     }
 
+    let subtitleNotice = '';
+    const findSidecars = () => this.#episodeSidecars(session, episode, cookie, principal, playbackCache).catch(error => {
+      subtitleNotice = '同目录字幕暂时读取失败，可重新连接影片后重试';
+      console.warn('[subtitles] directory discovery failed', { code: error?.code || 'SUBTITLE_DISCOVERY_FAILED' });
+      return [];
+    });
+    // Library subtitles are read-only. They can be found while Quark prepares
+    // the video. Share subtitles may transfer files, so retain their order.
+    const sidecarTask = session.kind === 'drive' && !audioCompatibility ? findSidecars() : undefined;
+
     if (savedFid) {
       try {
         playData = await this.#loadPlayData(savedFid, audioCompatibility, capabilities.signal);
@@ -1404,12 +1414,7 @@ export class QuarkGateway {
       };
     });
 
-    let subtitleNotice = '';
-    const sidecars = await this.#episodeSidecars(session, episode, cookie, principal, playbackCache).catch(error => {
-      subtitleNotice = '同目录字幕暂时读取失败，可重新连接影片后重试';
-      console.warn('[subtitles] directory discovery failed', { code: error?.code || 'SUBTITLE_DISCOVERY_FAILED' });
-      return [];
-    });
+    const sidecars = await (sidecarTask ?? findSidecars());
     const subtitles = [...normalized.subtitles.map(item => ({ ...item, origin: 'source' })), ...sidecars]
       .map(subtitle => this.#registerSubtitle(session, episode.fid, subtitle));
 
