@@ -126,6 +126,7 @@ let playbackWatchdog: number | null = null;
 let fullscreenNoticeRevealed = false;
 const manualPlayRequired = ref(false);
 const playbackHasStarted = ref(false);
+let subtitleRequest: AbortController | undefined;
 const detectedAudioTracks = ref<PlaybackAudioTrack[]>([]);
 const selectedAudioIndex = ref(-1);
 const checkingCompatibleAudio = ref(false);
@@ -1485,8 +1486,35 @@ watch(playbackAutomation, value => {
   try { localStorage.setItem(playbackAutomationStorageKey, JSON.stringify(value)); } catch { /* Server preferences remain available. */ }
 }, { deep: true });
 
+watch([playback, playbackHasStarted, settingsExpanded, () => props.isOpen], ([prepared, started, showSettings, open], [previous]) => {
+  if (prepared !== previous || !open) {
+    subtitleRequest?.abort();
+    subtitleRequest = undefined;
+  }
+  const active = session.value;
+  if (!open || !active || !prepared?.subtitlesDeferred || subtitleRequest || (!started && !showSettings)) return;
+  const request = new AbortController();
+  subtitleRequest = request;
+  prepared.subtitleNotice = '正在查找同目录字幕…';
+  const isCurrent = () => subtitleRequest === request && playback.value === prepared && props.isOpen;
+  void QuarkStreamService.libraryEpisodeSubtitles(active.sessionId, prepared.episode.fid,
+    AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]))
+    .then(subtitles => {
+      if (!isCurrent()) return;
+      prepared.subtitles.push(...subtitles);
+      prepared.subtitleNotice = '';
+    })
+    .catch(() => { if (isCurrent()) prepared.subtitleNotice = '同目录字幕暂时读取失败，可重新连接影片后重试'; })
+    .finally(() => {
+      if (!isCurrent()) return;
+      prepared.subtitlesDeferred = false;
+      subtitleRequest = undefined;
+    });
+});
+
 onBeforeUnmount(() => {
   cancelNextPlayback();
+  subtitleRequest?.abort();
   if (playbackWatchdog !== null) window.clearInterval(playbackWatchdog);
   void persistProgress(true, false, true);
   phase.value = 'idle';
