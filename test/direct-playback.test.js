@@ -96,6 +96,43 @@ test('TV MP4 优先直连，公开数据不包含上游地址或网盘凭证', a
   assert.doesNotMatch(JSON.stringify(result), /private-cookie|private-token|media\.example|upstreamUrl|requestCookie/);
 });
 
+test('片库字幕慢时仍立即返回直连地址，后取字幕沿用同一播放会话权限', async t => {
+  const gateway = makeGateway();
+  Object.assign(gateway.sessions.get('session').episodes[0], { fileName: '第01集.mp4', parentFid: 'folder' });
+  let releaseDirectory;
+  const pending = new Promise(resolve => { releaseDirectory = resolve; });
+  let reads = 0;
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(new URL(url).searchParams.get('pdir_fid'), 'folder');
+    reads += 1;
+    return pending;
+  });
+  const base = '/api/player/sessions/session/episodes/episode';
+  const failed = await api({ gateway, url: base + '/subtitles', user: { username: 'other', role: 'user' } });
+  assert.equal(failed.statusCode, 403);
+  assert.equal(reads, 0);
+  const prepared = await api({
+    gateway, url: base + '/prepare', method: 'POST', body: { nativeHls: true, deferLibrarySubtitles: true }
+  });
+  const { sources, subtitlesDeferred, subtitles } = JSON.parse(prepared.body).data;
+  assert.equal(subtitlesDeferred, true);
+  assert.equal(reads, 0);
+  assert.deepEqual(subtitles, []);
+  const subtitlesRequest = api({ gateway, url: base + '/subtitles' });
+  assert.equal(reads, 1);
+  assert.equal((await api({ gateway, url: sources[0].url })).statusCode, 302);
+  releaseDirectory(Response.json({ code: 0, data: { list: [
+    { fid: 'subtitle', file_name: '第01集.srt', file_type: 1 }
+  ] } }));
+  const response = await subtitlesRequest;
+  assert.equal(response.statusCode, 200);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const [track] = JSON.parse(response.body).data;
+  assert.equal(track.label, '第01集.srt');
+  assert.equal(track.origin, 'sidecar');
+  assert.match(track.url, /^\/api\/player\/sessions\/session\/subtitles\//);
+});
+
 test('播放准备按来源返回内嵌音轨，只标记 Dolby Vision Profile 5 的 H.264 转码', async () => {
   const gateway = makeGateway();
   const tracks = [

@@ -46,20 +46,25 @@ const retry = () => {
 watch([() => props.video, () => props.hls] as const, async ([video, hls]) => {
   release(); const seq = ++generation;
   await nextTick(); if (seq !== generation) return;
-  const failed = () => { error.value = '字幕加载失败，可重试或选择其他字幕；影片仍可继续播放。'; };
-  const loaded = () => { error.value = ''; sync(); };
-  const tracks = Array.from(video.querySelectorAll('track'));
+  const failed = (event: Event) => {
+    if (event.target instanceof HTMLTrackElement) error.value = '字幕加载失败，可重试或选择其他字幕；影片仍可继续播放。';
+  };
+  const loaded = (event: Event) => {
+    if (event.target instanceof HTMLTrackElement) { error.value = ''; sync(); }
+  };
   const events = ['addtrack', 'removetrack', 'change'];
   events.forEach(event => video.textTracks.addEventListener(event, sync));
   video.addEventListener('loadedmetadata', sync);
-  tracks.forEach(track => { track.addEventListener('load', loaded); track.addEventListener('error', failed); });
+  video.addEventListener('load', loaded, true);
+  video.addEventListener('error', failed, true);
   const hlsEvents = hls ? subtitleEvents(hls) : [];
   hlsEvents.forEach(event => hls?.on(event, sync));
   sync();
   release = () => {
     events.forEach(event => video.textTracks.removeEventListener(event, sync));
     video.removeEventListener('loadedmetadata', sync);
-    tracks.forEach(track => { track.removeEventListener('load', loaded); track.removeEventListener('error', failed); });
+    video.removeEventListener('load', loaded, true);
+    video.removeEventListener('error', failed, true);
     hlsEvents.forEach(event => hls?.off(event, sync));
   };
 }, { immediate: true });
@@ -77,7 +82,7 @@ onBeforeUnmount(() => { generation += 1; release(); });
     <template v-if="!compact">
       <p v-if="notice" role="status">{{ notice }}</p>
       <p v-if="error" role="alert">{{ error }} <button type="button" @click="retry">重试字幕</button></p>
-      <p v-else-if="!options.length">尚未检测到字幕。支持同目录VTT、SRT、ASS和SSA文件；部分内嵌字幕需要浏览器或网盘转码支持。</p>
+      <p v-else-if="!options.length && !notice">尚未检测到字幕。支持同目录VTT、SRT、ASS和SSA文件；部分内嵌字幕需要浏览器或网盘转码支持。</p>
     </template>
   </div>
 </template>

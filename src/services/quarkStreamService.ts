@@ -97,6 +97,7 @@ export interface PreparedPlayback {
   audioTracks: PlaybackAudioTrack[];
   subtitles: PlaybackSubtitle[];
   subtitleNotice?: string;
+  subtitlesDeferred?: boolean;
   transferred: boolean;
   expiresAt: string;
 }
@@ -238,7 +239,9 @@ export class QuarkStreamService {
     const action = capabilities.audioCompatibility ? 'compatible-audio' : 'prepare';
     return request<PreparedPlayback>(
       `/api/player/sessions/${encodeURIComponent(sessionId)}/episodes/${encodeURIComponent(episodeFid)}/${action}`,
-      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ nativeHls: capabilities.nativeHls }), signal }
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        nativeHls: capabilities.nativeHls, deferLibrarySubtitles: true
+      }), signal }
     ).then(playback => ({
       ...playback,
       sources: playback.sources.map(source => ({
@@ -248,6 +251,13 @@ export class QuarkStreamService {
       })),
       subtitles: playback.subtitles.map(subtitle => ({ ...subtitle, url: withAppBase(subtitle.url) }))
     }));
+  }
+
+  static async libraryEpisodeSubtitles(sessionId: string, episodeFid: string, signal: AbortSignal): Promise<PlaybackSubtitle[]> {
+    const subtitles = await request<PlaybackSubtitle[]>(
+      `/api/player/sessions/${encodeURIComponent(sessionId)}/episodes/${encodeURIComponent(episodeFid)}/subtitles`, { signal }
+    );
+    return subtitles.map(subtitle => ({ ...subtitle, url: withAppBase(subtitle.url) }));
   }
 }
 import { apiUrl, withAppBase } from './appUrl';

@@ -726,6 +726,7 @@ export const handleApiRequest = async (request, response, context) => {
       try {
         const playback = await context.quarkGateway.prepareEpisode(sessionId, episodeFid, user, userData.playbackCache, {
           nativeHls: capabilities?.nativeHls === true,
+          deferLibrarySubtitles: capabilities?.deferLibrarySubtitles === true,
           audioCompatibility,
           signal: controller?.signal
         });
@@ -733,6 +734,18 @@ export const handleApiRequest = async (request, response, context) => {
       } finally {
         controller?.cleanup();
       }
+      return true;
+    }
+
+    const episodeSubtitlesMatch = pathname.match(/^\/api\/player\/sessions\/([^/]+)\/episodes\/([^/]+)\/subtitles$/);
+    if (episodeSubtitlesMatch && request.method === 'GET') {
+      const controller = createProxyRequestController(request, response);
+      try {
+        const subtitles = await context.quarkGateway.getLibraryEpisodeSubtitles(
+          decodeURIComponent(episodeSubtitlesMatch[1]), decodeURIComponent(episodeSubtitlesMatch[2]), user, controller.signal
+        );
+        sendSuccess(response, subtitles);
+      } finally { controller.cleanup(); }
       return true;
     }
 

@@ -1306,6 +1306,7 @@ export class QuarkGateway {
     const cookie = this.#requireCookie();
     const cacheKey = session.kind === 'share' ? `${session.pwdId}:${episode.fid}` : '';
     const audioCompatibility = capabilities?.audioCompatibility === true;
+    const deferSidecars = session.kind === 'drive' && capabilities?.deferLibrarySubtitles === true;
     let savedFid = session.kind === 'drive' ? episode.fid : (playbackCache?.get(cacheKey)?.savedFid || '');
     let playData = null;
 
@@ -1325,7 +1326,7 @@ export class QuarkGateway {
     });
     // Library subtitles are read-only. They can be found while Quark prepares
     // the video. Share subtitles may transfer files, so retain their order.
-    const sidecarTask = session.kind === 'drive' && !audioCompatibility ? findSidecars() : undefined;
+    const sidecarTask = !deferSidecars && session.kind === 'drive' && !audioCompatibility ? findSidecars() : undefined;
 
     if (savedFid) {
       try {
@@ -1414,7 +1415,7 @@ export class QuarkGateway {
       };
     });
 
-    const sidecars = await (sidecarTask ?? findSidecars());
+    const sidecars = deferSidecars ? [] : await (sidecarTask ?? findSidecars());
     const subtitles = [...normalized.subtitles.map(item => ({ ...item, origin: 'source' })), ...sidecars]
       .map(subtitle => this.#registerSubtitle(session, episode.fid, subtitle));
 
@@ -1424,6 +1425,7 @@ export class QuarkGateway {
       audioTracks: normalized.audioTracks,
       subtitles,
       subtitleNotice,
+      ...(deferSidecars && !audioCompatibility && episode.fileName && episode.parentFid ? { subtitlesDeferred: true } : {}),
       transferred,
       expiresAt: new Date(Date.now() + 20 * 60 * 1000).toISOString()
     };
@@ -1453,15 +1455,26 @@ export class QuarkGateway {
       url: `/api/player/sessions/${encodeURIComponent(session.id)}/subtitles/${encodeURIComponent(id)}` };
   }
 
-  async #episodeSidecars(session, episode, cookie, user, playbackCache) {
+  async getLibraryEpisodeSubtitles(sessionId, episodeFid, user, signal) {
+    const principal = normalizeUser(user);
+    const session = this.#getSession(sessionId, principal);
+    const episode = session.kind === 'drive' ? session.episodes.find(item => item.fid === episodeFid) : undefined;
+    if (!episode) throw new QuarkApiError('未找到指定剧集', { code: 'EPISODE_NOT_FOUND', statusCode: 404 });
+    const sidecars = await this.#episodeSidecars(session, episode, this.#requireCookie(), principal, undefined, signal);
+    signal?.throwIfAborted();
+    return sidecars.map(subtitle => this.#registerSubtitle(session, episode.fid, subtitle));
+  }
+
+  async #episodeSidecars(session, episode, cookie, user, playbackCache, signal) {
     if (!episode.fileName || !episode.parentFid) return [];
     session.subtitleFolders ||= new Map();
     const listFolder = async parentFid => {
+      signal?.throwIfAborted();
       const cached = session.subtitleFolders.get(parentFid);
       if (cached && Date.now() - cached.checkedAt < 60_000) return cached.items;
       const items = session.kind === 'share'
         ? await this.#listShareFolder({ pwdId: session.pwdId, stoken: session.stoken, parentFid, cookie })
-        : await this.#listDriveFolder(parentFid, cookie);
+        : await this.#listDriveFolder(parentFid, cookie, signal);
       session.subtitleFolders.set(parentFid, { checkedAt: Date.now(), items });
       return items;
     };
@@ -2278,9 +2291,10 @@ export class QuarkGateway {
     }
   }
 
-  async #listDriveFolder(parentFid, cookie) {
+  async #listDriveFolder(parentFid, cookie, signal) {
     const all = [];
     for (let page = 1; page <= 50; page += 1) {
+      signal?.throwIfAborted();
       const url = new URL(`${API_HOST}/file/sort`);
       url.searchParams.set('pr', 'ucpro');
       url.searchParams.set('fr', 'pc');
@@ -2290,7 +2304,7 @@ export class QuarkGateway {
       url.searchParams.set('_fetch_total', '1');
       url.searchParams.set('_fetch_sub_dirs', '0');
       url.searchParams.set('_sort', 'file_type:asc,updated_at:desc');
-      const result = await this.#requestJson(url, { cookie });
+      const result = await this.#requestJson(url, { cookie, signal });
       if (result?.code !== 0) {
         throw new QuarkApiError(result?.message || '读取个人网盘目录失败', {
           code: 'QUARK_DRIVE_LIST_FAILED',
