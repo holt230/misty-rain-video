@@ -98,13 +98,22 @@ let stereoProbe: AbortController | undefined;
 let stereoShouldPlay = false;
 let originalAudioEpisode = '';
 const stereoCheckTimeoutMs = 5400;
+let speculativeSourceSequence: number | undefined;
 let nextPlayback: {
   sessionId: string;
   fid: string;
   expires: number;
   prepared: Promise<PreparedPlayback>;
+  controller: AbortController;
   stereo?: { sourceId: string; pending: Promise<PlaybackSource> };
 } | undefined;
+let warmStartedFor = '';
+let playingSince = 0;
+let activeWarmController: AbortController | undefined;
+const cancelNextPlayback = () => {
+  nextPlayback?.controller.abort();
+  nextPlayback = undefined;
+};
 const errorMessage = ref('');
 const statusMessage = ref('');
 const playbackStarting = ref(false);
@@ -400,6 +409,10 @@ const releaseSystemMediaSession = () => {
 
 const stopVideo = (resetAudioOutput = false) => {
   stereoProbe?.abort();
+  activeWarmController?.abort();
+  activeWarmController = undefined;
+  speculativeSourceSequence = undefined;
+  playingSince = 0;
   stereoStream.value = null;
   if (resetAudioOutput) audioOutputNeedsReset = true;
   if (autoNextTimer !== null) {
@@ -422,7 +435,7 @@ const stopVideo = (resetAudioOutput = false) => {
   videoRef.value.load();
 };
 
-const observeNativeAudioTracks = (video: HTMLVideoElement, source: PlaybackSource) => {
+const observeNativeAudioTracks = (video: HTMLVideoElement, source: PlaybackSource, metadataReady = false) => {
   const tracks = getNativeAudioTracks(video);
   if (!tracks) return;
   const controller = new AbortController();
@@ -443,6 +456,8 @@ const observeNativeAudioTracks = (video: HTMLVideoElement, source: PlaybackSourc
   tracks.addEventListener('addtrack', () => sync(true), options);
   tracks.addEventListener('removetrack', () => sync(false), options);
   tracks.addEventListener('change', () => sync(false), options);
+  // An original stream may already have reached metadata while checking audio.
+  if (metadataReady) sync(true);
 };
 
 const announce = (message: string) => {
@@ -665,17 +680,31 @@ const attachSource = async (
 ) => {
   const attachSequence = ++sourceAttachSequence;
   stereoProbe?.abort();
+  let preloadedVideo: HTMLVideoElement | null = null;
   if (checkStereo && originalAudioEpisode !== currentEpisode.value?.fid && !source.singleStereo && !source.isHls && source.mimeType === 'video/mp4'
     && (isIOSPlaybackDevice || source.audioCompatibility)) {
     stereoProbe = new AbortController();
     const controller = stereoProbe;
     if (shouldPlay && !playbackHasStarted.value) playbackStarting.value = true;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(stereoCheckTimeoutMs)]);
-    const warmed = await warmedStereo;
+    // Only pre-read this requested episode, and don't route speculative media
+    // through the server. Start only after the old video has been stopped.
+    const original = source;
+    const stereo = warmedStereo ?? checkPlaybackStereo(source, signal, session.value?.sessionId, currentEpisode.value?.fid);
+    if (applyIntroSkip && shouldPlay && source.delivery === 'direct' && !audioContext && !mediaAudioSource) {
+      const video = videoRef.value;
+      if (video && !video.hasAttribute('src')) {
+        preloadedVideo = video;
+        speculativeSourceSequence = attachSequence;
+        video.preload = 'metadata';
+        configureVideoRequest(video, source);
+        video.src = source.url;
+      }
+    }
+    try { source = await stereo; }
+    finally { if (speculativeSourceSequence === attachSequence) speculativeSourceSequence = undefined; }
     if (attachSequence !== sourceAttachSequence || !props.isOpen) return;
-    // A failed preflight must not lock the next episode to its original audio.
-    source = warmed?.singleStereo ? warmed : await checkPlaybackStereo(source, signal, session.value?.sessionId, currentEpisode.value?.fid);
-    if (attachSequence !== sourceAttachSequence || !props.isOpen) return;
+    if (source.url !== original.url || preloadedVideo?.error) preloadedVideo = null;
   }
   stereoStream.value = source.singleStereo ? source : null;
   stereoShouldPlay = shouldPlay;
@@ -695,9 +724,14 @@ const attachSource = async (
   playAttemptSequence += 1;
   destroyPlaybackEngine();
   video.pause();
-  video.removeAttribute('src');
-  configureVideoRequest(video, source);
-  video.load();
+  const reusePreload = preloadedVideo === video && !video.error;
+  if (!reusePreload) {
+    video.removeAttribute('src');
+    configureVideoRequest(video, source);
+    // hls.js needs the previous native media source detached before it attaches.
+    if (source.isHls && !video.canPlayType('application/vnd.apple.mpegurl')) video.load();
+  }
+  video.preload = isIOSPlaybackDevice ? 'auto' : 'metadata';
   playbackStarting.value = shouldPlay;
   manualPlayRequired.value = false;
   playbackHasStarted.value = false;
@@ -774,9 +808,8 @@ const attachSource = async (
     }
   }
 
-  observeNativeAudioTracks(video, source);
-  video.src = source.url;
-  video.load();
+  observeNativeAudioTracks(video, source, reusePreload);
+  if (!reusePreload) video.src = source.url;
   seekAndMaybePlay(resumeAt, shouldPlay, attachSequence, applyIntroSkip);
 };
 
@@ -793,17 +826,19 @@ const chooseInitialSource = (available: PlaybackSource[]) => {
 const warmNextPlayback = () => {
   const active = session.value;
   const next = active?.episodes[nextEpisodeIndex()];
-  if (!active || !next || !props.media?.quarkFid || !isIOSPlaybackDevice || selectedSource.value?.mimeType !== 'video/mp4') return;
+  if (!active || !next || !props.media?.quarkFid || !isMobilePlaybackDevice) return;
   if (nextPlayback?.sessionId === active.sessionId && nextPlayback.fid === next.fid && nextPlayback.expires > Date.now()) return;
+  cancelNextPlayback();
   // Drive sessions reference already-saved files. Share sessions can transfer files during preparation.
-  const prepared = QuarkStreamService.prepareEpisode(active.sessionId, next.fid, { nativeHls: nativeHlsSupported });
-  const warm: NonNullable<typeof nextPlayback> = { sessionId: active.sessionId, fid: next.fid, expires: Date.now() + 120_000, prepared };
+  const controller = new AbortController();
+  const prepared = QuarkStreamService.prepareEpisode(active.sessionId, next.fid, { nativeHls: nativeHlsSupported }, controller.signal);
+  const warm: NonNullable<typeof nextPlayback> = { sessionId: active.sessionId, fid: next.fid, expires: Date.now() + 120_000, prepared, controller };
   nextPlayback = warm;
   void prepared.then(result => {
-    if (nextPlayback !== warm || !props.isOpen || !playbackAutomation.value.autoNext) return;
+    if (nextPlayback !== warm || !props.isOpen || !isIOSPlaybackDevice) return;
     const chosen = chooseInitialSource(result.sources);
     if (chosen) warm.stereo = { sourceId: chosen.id, pending: checkPlaybackStereo(chosen,
-      AbortSignal.timeout(stereoCheckTimeoutMs), active.sessionId, next.fid) };
+      AbortSignal.any([controller.signal, AbortSignal.timeout(stereoCheckTimeoutMs)]), active.sessionId, next.fid) };
   }).catch(() => { /* Normal playback retries a failed preparation when the episode is opened. */ });
 };
 
@@ -896,10 +931,16 @@ const handleTimeUpdate = () => {
     }
   }
   const automation = playbackAutomation.value;
-  if (video && !video.paused && phase.value === 'ready' && automation.autoNext && video.currentTime > 0) {
+  if (video && !video.paused && !video.seeking && video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
+    && phase.value === 'ready' && playbackHasStarted.value && video.currentTime > 0 && document.visibilityState === 'visible') {
+    const key = `${session.value?.sessionId}:${currentEpisode.value?.fid}`;
+    if (key !== warmStartedFor && playingSince && Date.now() - playingSince >= 2000) {
+      warmStartedFor = key;
+      warmNextPlayback();
+    }
     const skip = automation.skipIntroOutro && video.duration > automation.introSeconds + automation.outroSeconds + 60;
     const untilNext = video.duration - video.currentTime - (skip ? automation.outroSeconds : 0);
-    if (untilNext > 0 && untilNext <= 15) warmNextPlayback();
+    if (automation.autoNext && untilNext > 0 && untilNext <= 15) warmNextPlayback();
   }
   if (!automation.skipIntroOutro
     || phase.value !== 'ready'
@@ -957,6 +998,7 @@ const handlePlaying = () => {
   clearBufferingIndicator(false);
   playbackStarting.value = false;
   manualPlayRequired.value = false;
+  if (!playbackHasStarted.value) playingSince = Date.now();
   playbackHasStarted.value = true;
   lastPlaybackPosition = video?.currentTime || 0;
   lastPlaybackProgressAt = Date.now();
@@ -1100,6 +1142,7 @@ const monitorPlayback = () => {
 
 const handleVideoError = () => {
   if (phase.value !== 'ready') return;
+  if (speculativeSourceSequence === sourceAttachSequence) return;
   if (stereoStream.value && videoRef.value?.error) {
     const original = sources.value.find(source => source.id === stereoStream.value?.id);
     stereoStream.value = null;
@@ -1151,10 +1194,12 @@ const prepareEpisode = async (index: number, resumeAt = 0) => {
 
   try {
     const load = () => QuarkStreamService.prepareEpisode(activeSession.sessionId, episode.fid, { nativeHls: nativeHlsSupported });
-    const warm = nextPlayback;
+    const warm = nextPlayback?.sessionId === activeSession.sessionId && nextPlayback.fid === episode.fid && nextPlayback.expires > Date.now()
+      ? nextPlayback : undefined;
+    if (!warm) cancelNextPlayback();
     nextPlayback = undefined;
-    const result = warm?.sessionId === activeSession.sessionId && warm.fid === episode.fid && warm.expires > Date.now()
-      ? await warm.prepared.catch(load) : await load();
+    activeWarmController = warm?.controller;
+    const result = warm ? await warm.prepared.catch(load) : await load();
     if (sequence !== requestSequence || !props.isOpen) return;
     playback.value = result;
     const initialSource = chooseInitialSource(result.sources);
@@ -1224,7 +1269,7 @@ const loadSession = async () => {
   const sequence = ++requestSequence;
   phase.value = 'resolving';
   originalAudioEpisode = '';
-  nextPlayback = undefined;
+  cancelNextPlayback();
   stopVideo();
   session.value = null;
   playback.value = null;
@@ -1262,7 +1307,7 @@ const loadSession = async () => {
 const changeQuality = async (source: PlaybackSource) => {
   const video = videoRef.value;
   const resumeAt = video?.currentTime || 0;
-  const shouldPlay = Boolean(video && !video.paused);
+  const shouldPlay = playbackStarting.value || Boolean(video && !video.paused);
   selectedSourceId.value = source.id;
   compatibleAudioError.value = '';
   if (!source.audioCompatibility) {
@@ -1361,12 +1406,11 @@ const collapseSettings = async () => {
 
 const selectEpisode = async (index: number) => {
   episodeSheetOpen.value = false;
-  await prepareEpisode(index);
-  if (phase.value !== 'ready') return;
-  videoRef.value?.parentElement?.scrollIntoView({
-    behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-    block: 'start'
-  });
+  if (index === currentEpisodeIndex.value && (phase.value === 'ready' || phase.value === 'preparing')) return;
+  const pending = prepareEpisode(index);
+  await nextTick();
+  if (!immersive.value && index === currentEpisodeIndex.value) videoRef.value?.parentElement?.scrollIntoView({ block: 'start' });
+  await pending;
 };
 
 const retry = () => {
@@ -1385,6 +1429,7 @@ const close = () => {
   void persistProgress(true, false, true);
   phase.value = 'idle';
   requestSequence += 1;
+  cancelNextPlayback();
   stopVideo(true);
   resetSoundEffectGraph(true);
   emit('close');
@@ -1429,6 +1474,7 @@ watch(
     else {
       phase.value = 'idle';
       requestSequence += 1;
+      cancelNextPlayback();
       stopVideo();
     }
   },
@@ -1440,7 +1486,7 @@ watch(playbackAutomation, value => {
 }, { deep: true });
 
 onBeforeUnmount(() => {
-  nextPlayback = undefined;
+  cancelNextPlayback();
   if (playbackWatchdog !== null) window.clearInterval(playbackWatchdog);
   void persistProgress(true, false, true);
   phase.value = 'idle';
@@ -1604,7 +1650,7 @@ defineExpose({ retry, dismissLayer });
             >
               <span class="playback-starting-pill">
                 <LoaderCircle aria-hidden="true" />
-                {{ prolongedBuffering ? '网络较慢，正在等待视频…' : playbackHasStarted ? '正在缓冲…' : '正在连接视频…' }}
+                {{ playbackHasStarted ? '正在缓冲…' : prolongedBuffering ? '视频连接时间较长…' : '正在连接视频…' }}
               </span>
               <button v-if="prolongedBuffering" type="button" class="buffer-retry" @click="retry">重新连接</button>
             </div>

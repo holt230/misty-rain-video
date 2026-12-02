@@ -218,6 +218,16 @@
 }
 @media (max-width: 1023px) {
   .cinema-shell[data-page='home'] { --cinema-home-top-gap: min(12px, var(--safe-area-top)); }
+  .cinema-shell[data-page='home'] :is(.cinema-header, .channel-nav) {
+    background: var(--cinema-nav-surface);
+    backdrop-filter: var(--cinema-nav-filter);
+    -webkit-backdrop-filter: var(--cinema-nav-filter);
+  }
+  .discovery-page .channel-nav {
+    margin-inline: calc(-1 * var(--page-left)) calc(-1 * var(--page-right));
+    padding-inline: var(--page-left) var(--page-right);
+    box-shadow: inset 0 -1px var(--divider);
+  }
   /* The home header reserves the safe area itself; the other tabs hide it. */
   .cinema-shell:not([data-page='home']) { padding-top: var(--safe-area-top); }
   .cinema-header:not([data-page='home']) { display: none; }
@@ -229,6 +239,8 @@
   .cinema-header { gap: 9px; }
   .cinema-header .cinema-brand > :first-child { width: 29px; height: 29px; }
   .cinema-header .header-search svg { width: 18px; height: 18px; }
+  .discovery-page .channel-nav button { color: var(--text-tertiary); }
+  .discovery-page .channel-nav button.active { color: var(--text-primary); }
   .feature-film, .hero-skeleton { height: clamp(188px, 55vw, 255px); }
   .feature-copy { padding: 12px 14px; }
   .feature-copy.with-pagination { padding-bottom: 33px; }
