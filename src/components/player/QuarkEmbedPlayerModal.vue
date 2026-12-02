@@ -1128,7 +1128,8 @@ const prepareEpisode = async (index: number, resumeAt = 0) => {
   const episode = activeSession?.episodes[index];
   if (!activeSession || !episode) return;
   if (currentEpisode.value && currentEpisodeIndex.value !== index && !episodeCompletionHandled) {
-    await persistProgress(true);
+    // Capture the old episode synchronously; the ordered history queue can save it during preparation.
+    void persistProgress(true);
   }
   interruptionPosition.value = resumeAt;
   if (currentEpisodeIndex.value !== index || !playback.value) {
@@ -1241,12 +1242,6 @@ const loadSession = async () => {
   }
 
   try {
-    const preferences = await PlayerPreferencesService.get().catch(() => {
-      preferencesError.value = '播放偏好读取失败，当前使用本机已保存的设置';
-      return playbackAutomation.value;
-    });
-    if (sequence !== requestSequence) return;
-    playbackAutomation.value = preferences;
     const result = await QuarkStreamService.createPlaybackSession({
       quarkFid: media.quarkFid,
       shareUrl,
@@ -1254,6 +1249,7 @@ const loadSession = async () => {
       passcode: media.quarkPasscode
     });
     if (sequence !== requestSequence || !props.isOpen) return;
+    if (result.preferences) playbackAutomation.value = result.preferences;
     session.value = result;
     announce(`已读取 ${result.episodes.length} 个视频文件`);
     const selected = libraryPlaybackSelection(result.episodes, props.historyEntry, props.requestedEpisode, orderedEpisodeEntries.value[0]?.index || 0);

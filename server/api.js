@@ -711,7 +711,8 @@ export const handleApiRequest = async (request, response, context) => {
     if ((pathname === '/api/player/sessions' || pathname === '/api/quark/resolve') && request.method === 'POST') {
       const body = await readRequestBody(request);
       const session = await context.quarkGateway.createPlaybackSession(body, user);
-      sendSuccess(response, session);
+      const preferences = pathname === '/api/player/sessions' ? userData.playerPreferences?.get() : undefined;
+      sendSuccess(response, preferences ? { ...session, preferences } : session);
       return true;
     }
 

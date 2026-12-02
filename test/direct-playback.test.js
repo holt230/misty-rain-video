@@ -31,15 +31,61 @@ const responseSink = () => ({
 });
 
 const admin = { username: 'admin', role: 'admin', folder: 'admin' };
-const api = async ({ gateway, url, method = 'GET', user = admin, tvPlaybackClient, body }) => {
+const api = async ({ gateway, url, method = 'GET', user = admin, tvPlaybackClient, body, userData = {} }) => {
   const response = responseSink();
   const request = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { method, url, headers: { host: 'localhost' } });
   await handleApiRequest(request, response, {
     authService: { authenticate: () => user, assertSameOrigin() {} },
-    userContext: () => ({}), quarkGateway: gateway, tvPlaybackClient
+    userContext: () => userData, quarkGateway: gateway, tvPlaybackClient
   });
   return response;
 };
+
+test('播放会话携带当前用户的播放偏好，旧解析接口继续返回原结构', async () => {
+  const session = { sessionId: 'session', title: '测试', episodes: [] };
+  const preferences = { skipIntroOutro: true, autoNext: false, introSeconds: 42, outroSeconds: 0 };
+  const options = {
+    gateway: { async createPlaybackSession(body, user) {
+      assert.equal(user.username, admin.username);
+      assert.equal(body.quarkFid, 'owned-folder');
+      return session;
+    } },
+    method: 'POST', body: { quarkFid: 'owned-folder' },
+    userData: { playerPreferences: { get: () => preferences } }
+  };
+  const response = await api({ ...options, url: '/api/player/sessions' });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(JSON.parse(response.body).data, { ...session, preferences });
+  const legacy = await api({ ...options, url: '/api/quark/resolve' });
+  assert.deepEqual(JSON.parse(legacy.body).data, session);
+});
+
+test('片库字幕目录与播放地址同时读取，返回直连和对应字幕', async t => {
+  const gateway = makeGateway();
+  Object.assign(gateway.sessions.get('session').episodes[0], { fileName: '第01集.mp4', parentFid: 'folder' });
+  const original = gateway.tvPlaybackClient.getStreaming;
+  let finishVideo, finishDirectory, directoryRequested = false;
+  const videoPending = new Promise(resolve => { finishVideo = resolve; });
+  const directoryPending = new Promise(resolve => { finishDirectory = resolve; });
+  gateway.tvPlaybackClient.getStreaming = async fid => { await videoPending; return original(fid); };
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(new URL(url).searchParams.get('pdir_fid'), 'folder');
+    directoryRequested = true;
+    await directoryPending;
+    return Response.json({ code: 0, data: { list: [
+      { fid: 'subtitle', file_name: '第01集.srt', file_type: 1 }
+    ] } });
+  });
+  const prepared = gateway.prepareEpisode('session', 'episode');
+  const overlaps = directoryRequested;
+  finishVideo();
+  finishDirectory();
+  const result = await prepared;
+  assert.equal(overlaps, true);
+  assert.equal(result.sources[0].delivery, 'direct');
+  assert.equal(result.subtitles[0].label, '第01集.srt');
+  assert.equal(result.subtitles[0].origin, 'sidecar');
+});
 
 test('TV MP4 优先直连，公开数据不包含上游地址或网盘凭证', async () => {
   const gateway = makeGateway();
