@@ -11,6 +11,45 @@ const file = n => ({fid:'e'+n,name:`第${n}集.mp4`,isVideo:true,episodeNumber:n
 const details = nums => ({title:'斗破苍穹年番',videoCount:nums.length,entries:nums.map(file)});
 const options = extra => ({title:'斗破苍穹',category:'anime',signal:new AbortController().signal,progress(){},...extra});
 
+test('真实混写目录按完整片名核对，TG与网页索引均保留1至12集而不放过匿名或错片目录',async()=>{
+ for(const sample of [
+  {title:'古乐风华录',root:'G-古-乐-F-化-路（4K）',source:'erxiaopan'},
+  {title:'古乐风华录',root:'GULE蜂花路',source:'erxiaopan'},
+  {title:'古乐风华录',root:'G）古丨Y丨风丨H丨录（2026）',source:'Quark_Movies'},
+  {title:'古乐风华录',root:'G古乐FHLU',source:'Quark_Movies'},
+  {title:'春色满园',root:'C-春-S-满-Y（2026）',source:'Quark_Movies'}
+ ]){
+  const row={...resource,title:`${sample.title} (2026) 更新12集`,workTitle:sample.title,category:'tv',year:'2026',source:sample.source};
+  const files=Array.from({length:12},(_,i)=>({...file(i+1),name:`E${i+1}.mp4`,ancestorFids:['root'],identityTag:`proof-${i+1}`}));
+  const check=(root=sample.root,extra={},entries=files)=>verifySearchResults([{...row,...extra}],options({title:sample.title,category:'tv',year:'2026',officialLatest:12,
+   inspect:async()=>({title:root,videoCount:entries.length,entries:[{fid:'root',name:root,isDirectory:true},...entries]})}));
+  const [hit]=(await check()).resources;
+  assert.equal(hit.verification.complete,true);assert.equal(hit.verification.episodeCount,12);
+  assert.deepEqual(hit.verification.requiredEpisodes,Array.from({length:12},(_,i)=>i+1));
+  assert.deepEqual(hit.verification.fileChecks,files.map(f=>f.identityTag));
+  const partial=(await check(sample.root,{},files.slice(0,11))).resources[0];
+  assert.equal(partial.verification.complete,false);
+  for(const bad of [await check('GUF'),await check('鼓.了.风.华'),await check('Gu乐.風.化十Lu (2026)'),
+   await check(sample.root,{year:'2025'}),await check(sample.root,{source:'unknown'}),await check(sample.root,{workTitle:'另一部剧'}),
+   await check(sample.root,{},files.map(f=>({...f,name:'E01 预告.mp4'}))),
+   await check(sample.root,{},files.map(f=>({...f,seasonNumber:2})))])assert.deepEqual(bad.resources,[]);
+ }
+});
+
+test('沧元图真实更新目录：首字母替字和周五标注可核对106集，不把更新日当片名',async()=>{
+ const row={...resource,title:'沧元图',workTitle:'沧元图',workTitleAliases:['The Demon Hunter'],year:'2023',source:'erxiaopan'};
+ const check=(root,quality='4K XIN')=>verifySearchResults([row],options({title:'沧元图',category:'anime',year:'2023',episode:106,
+  inspect:async()=>({title:root,videoCount:3,entries:[{fid:'root',name:root,isDirectory:true},{fid:'quality',name:quality,isDirectory:true,ancestorFids:['root']},
+   {...file(106),name:'106 4KHQ.mp4',ancestorFids:['root','quality']},
+   {...file(105),name:'105 4KHQ.mp4',ancestorFids:['root','quality']},
+   {...file(104),name:'The.Demon.Hunter.2023.S01 E104.mp4',ancestorFids:['root']}]})}));
+ assert.deepEqual((await check('C元图 周五')).resources[0].verification.requiredEpisodes,[106]);
+ assert.deepEqual((await check('C元图 每周五更新')).resources[0].verification.requiredEpisodes,[106]);
+ assert.deepEqual((await check('C元图 周五','4K 另一部影片')).resources,[]);
+ assert.deepEqual((await check('C元图 另一部')).resources,[]);
+ assert.deepEqual((await check('C元图 剧场版')).resources,[]);
+});
+
 test('完美世界的分季年份与首播年份分别核对，正片压缩包可识别但错季和剧场版仍拒绝', async () => {
  const title = '完美世界';
  const root = 'W 玩美师姐 4K 更新至288集';
