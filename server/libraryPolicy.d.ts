@@ -2,4 +2,4 @@ import type { QuarkShareDetails, QuarkShareEntry } from '../src/services/quarkSt
 import type { ResourceItem } from '../src/types/search';
 
 export function matchingShareFiles(work: { title: string; category: string; year?: string }, details: QuarkShareDetails,
-  publication?: ResourceItem, options?: { allowUnspecifiedSeason?: boolean }): QuarkShareEntry[];
+  publication?: ResourceItem, options?: { allowUnspecifiedSeason?: boolean; officialLatest?: number }): QuarkShareEntry[];

@@ -1072,7 +1072,7 @@ export class QuarkGateway {
       episodes, files: await this.#listDriveFolder(output.fid, this.#requireCookie()) };
   }
 
-  async finalizeArchiveImport(prepared, input, publication, user = SYSTEM_USER, { checkpoint = async () => {}, progress = () => {} } = {}) {
+  async finalizeArchiveImport(prepared, input, publication, user = SYSTEM_USER, { officialLatest = 0, checkpoint = async () => {}, progress = () => {} } = {}) {
     const principal = normalizeUser(user), state = prepared.state;
     if (state.owner !== principal.username || !state.prepared) throw archiveError('解压任务尚未准备完成', 'ARCHIVE_JOB_FORBIDDEN', 403);
     const cookie = this.#requireCookie();
@@ -1089,7 +1089,7 @@ export class QuarkGateway {
       const found = committed.find(item => item.fid === state.publishFid && item.episodeNumber === input.episode);
       if (found) selected = found;
     }
-    if (!selected) selected = selectArchiveEpisode(episodes, input, publication, prepared.archive.name);
+    if (!selected) selected = selectArchiveEpisode(episodes, input, publication, prepared.archive.name, { officialLatest });
     const folderName = QUARK_LIBRARY_FOLDERS[input.category], mediaTitle = sanitizeFolderName(input.title);
     if (!folderName || !mediaTitle) throw archiveError('影片信息不正确', 'INVALID_ARCHIVE_REQUEST', 400);
     const releaseTitle = acquireLibraryMutationLocks(this.libraryMutationLocks, [libraryTitleMutationKey(principal, input.category, mediaTitle)]);
@@ -1135,7 +1135,7 @@ export class QuarkGateway {
       await checkpoint({ ...state });
       this.driveEpisodeCache.delete(target.fid); this.libraryUpdateCache.clear();
       return { item: { ...this.#libraryItem({ fid: target.fid, mediaTitle, category: input.category, folderName, pwdId: state.sourceShareId }),
-        year: publication.year || input.year || '', quarkArchiveImported: true, quarkArchiveEpisode: input.episode },
+        year: input.year || publication.year || '', quarkArchiveImported: true, quarkArchiveEpisode: input.episode },
         transferredCount: moved ? 1 : 0, state: { ...state } };
     } finally { releaseFolder?.(); releaseTitle(); }
   }

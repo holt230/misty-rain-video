@@ -88,6 +88,23 @@ test('真实空结果显示未找到，失败显示错误与重新搜索，二�
  view.state.isAnalyzing=true;view.state.searchPending=true;view.state.searchError='';await nextTick();assert.ok(document.querySelector('.search-status'));assert.equal(document.querySelector('.empty-notice'),null);}finally{view.app.unmount();}
 });
 
+test('分享版本未确认时保留具体原因，来源没查完能重试，认证只显示连接入口',async()=>{
+ let retries=0, auth=0;const view=mount({
+   searchKeyword:'完美世界',media:{id:'catalog-pw',catalogId:'work:sample',title:'完美世界',category:'anime'},
+   searchReview:{hasShares:true,partial:true},searchNotice:'找到相关分享，暂时无法确认里面是《完美世界》的正片。'
+ },{onRetrySearch:()=>retries++,onOpenAuthSettings:()=>auth++});
+ try {
+  await nextTick();const state=()=>document.querySelector('.empty-notice');
+  assert.match(state().textContent,/找到相关分享.*部分来源暂时没响应/);
+  assert.equal(state().querySelectorAll('button').length,1);
+  state().querySelector('button').click();assert.equal(retries,1);
+  view.state.searchNeedsAuth=true;view.state.searchError='需要网盘认证';await nextTick();
+  assert.equal(state().querySelectorAll('button').length,1);
+  assert.equal(state().querySelector('button').textContent,'连接网盘');
+  state().querySelector('button').click();assert.equal(auth,1);assert.equal(retries,1);
+ } finally { view.app.unmount(); }
+});
+
 test('搜索中可编辑新片名，同词重复点击和保存时提交被阻止',async()=>{
  const searched=[];const view=mount({isAnalyzing:true,searchPending:true},{onSearch:(...args)=>searched.push(args)});
  try{await nextTick();const input=document.querySelector('.result-search input'),button=document.querySelector('.submit-search-button');assert.equal(input.disabled,false);assert.equal(button.disabled,true);input.value='新的片名';input.dispatchEvent(new dom.window.Event('input',{bubbles:true}));await nextTick();assert.equal(button.disabled,false);button.click();assert.deepEqual(searched,[['新的片名','anime']]);view.state.isSaving=true;await nextTick();assert.equal(input.disabled,true);assert.equal(button.disabled,true);}finally{view.app.unmount();}
@@ -159,7 +176,7 @@ test('电视剧预览分别展示已找到的集数、官方版本集数和缺�
     const plan = document.querySelector('.archive-batch-plan').textContent;
     assert.match(plan, /本次找到第 1～30 集/);
     assert.match(plan, /央视频已更新至第 33 集/);
-    assert.match(plan, /暂未找到第 31～33 集/);
+    assert.match(plan, /查完后仍未找到第 31～33 集/);
     assert.doesNotMatch(plan, /计划补齐|建议预留/);
     assert.equal(document.querySelector('.btn-transfer').textContent.trim(), '重新检查');
   } finally { view.app.unmount(); }
@@ -172,8 +189,8 @@ test('电视剧展示补集范围和空间，后台任务可以停止并从回�
  const view=mount({searchKeyword:'折月亮',searchCategory:'tv',currentCategory:'tv',media,quarkResources:[item]},
   {onSaveToCards:()=>actions.push('preview-or-start'),onStopBatch:id=>actions.push(id),onResumeBatch:id=>actions.push('resume:'+id)});
  try{
-  await nextTick();assert.equal(document.querySelector('.btn-transfer').textContent.trim(),'检查可存集数');
-  assert.match(document.body.textContent, /暂未确认播出平台更新到了哪一集/);
+  await nextTick();assert.equal(document.querySelector('.btn-transfer').textContent.trim(),'检查缺集');
+  assert.match(document.body.textContent, /还没确认更新到第几集。点「检查缺集」可再核对/);
   document.querySelector('.btn-transfer').click();assert.deepEqual(actions,['preview-or-start']);
   view.state.batchPreview={resourceId:'0',plan:{officialLatest:27,existingEpisodes:Array.from({length:9},(_,i)=>i+19),
    plannedEpisodes:Array.from({length:18},(_,i)=>i+1),missingEpisodes:[],totalArchiveBytes:36.6*1024**3,recommendedFreeBytes:75.4*1024**3,freeBytes:100*1024**3,qualities:['4K HDR'],canStart:true,reason:''}};

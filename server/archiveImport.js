@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { matchingShareFiles } from './libraryPolicy.js';
-import { isExactWorkTitle } from './searchTitles.js';
+import { isExactWorkTitle, isLaterAnimeSeason, sameWorkEdition, hasConflictingOfficialEditions } from './searchTitles.js';
 import { supportedArchive, archiveError, mergeArchiveMetadata } from './archivePolicy.js';
 
 const publicJob = job => ({ id: job.id, title: job.input.title, episode: job.input.episode, status: job.status, phase: job.phase,
@@ -18,9 +18,10 @@ const userMessage = error => {
   return '这一集暂时无法保存，请稍后重试。';
 };
 export class ArchiveImportService {
-  constructor(dataDir, { gateway, resourceSearch, userContext, catalog }) {
+  constructor(dataDir, { gateway, resourceSearch, userContext, catalog, officialProgress }) {
     this.directory = path.join(dataDir, 'archive-jobs');
     this.gateway = gateway; this.resourceSearch = resourceSearch; this.catalog = catalog; this.userContext = userContext;
+    this.officialProgress = officialProgress;
     this.jobs = new Map(); this.active = new Map(); this.starting = new Map(); this.ready = fs.mkdir(this.directory, { recursive: true });
   }
   async persist(job) {
@@ -76,12 +77,21 @@ export class ArchiveImportService {
       const publication = await this.resourceSearch.search(job.input.title, { category:job.input.category });
       const candidates = publication.merged_by_type.quark.filter(row=>row.url===job.input.shareUrl
         && isExactWorkTitle(job.input.title,row.work_title||'') && row.category===job.input.category
-        && (!job.input.year || !row.year || job.input.year===row.year));
+        && (!job.input.year || !row.year || job.input.year===row.year || isLaterAnimeSeason(job.input,row)));
       if (!candidates.length) throw archiveError('本轮来源中未确认到该片名与分享，请重新搜索。', 'ARCHIVE_WORK_MISMATCH');
       const details = await this.gateway.getShareDetails({shareUrl:job.input.shareUrl,passcode:passcode||candidates[0].password||''});
       const workTitleAliases = await this.catalog?.matchingAliases?.({ ...job.input, year: job.input.year || candidates[0].year });
       const source = { ...candidates[0], workTitleAliases };
-      const eligible = matchingShareFiles(job.input, details, source, { allowUnspecifiedSeason: true });
+      let officialLatest = 0;
+      if (isLaterAnimeSeason(job.input, source) && this.officialProgress) {
+        const known = await this.catalog?.knownPlatforms?.(job.input.title, 'anime').catch(() => []) || [];
+        const progress = await this.officialProgress.lookup(job.input.title, { category: 'anime', known });
+        const works = progress.works.filter(work => work.category === 'anime' && sameWorkEdition(work.title, job.input.title));
+        if (works.length && works.every(work => work.year === job.input.year) && !hasConflictingOfficialEditions(works)) {
+          officialLatest = Math.max(...works.map(work => work.latestEpisode));
+        }
+      }
+      const eligible = matchingShareFiles(job.input, details, source, { allowUnspecifiedSeason: true, officialLatest });
       const file = eligible.find(entry=>entry.fid===job.input.archiveFid && entry.isArchive && entry.episodeNumber===job.input.episode && supportedArchive(entry.name));
       if (!file || (job.input.fileCheck && file.identityTag !== job.input.fileCheck)) throw archiveError('所选压缩包或集数已变化，请重新搜索。', 'QUARK_SOURCE_CHANGED',409);
       const prepared = await this.gateway.prepareArchiveImport({...job.input,fileCheck:file.identityTag,passcode:passcode||candidates[0].password||'',archivePassword,operationId:job.id},user,{
@@ -90,6 +100,7 @@ export class ArchiveImportService {
       });
       await update('verifying','正在检查保存的剧集…');
       const result = await this.gateway.finalizeArchiveImport(prepared,job.input,source,user,{
+        officialLatest,
         checkpoint:async state=>{job.state=state;await this.persist(job);},progress:(phase,message)=>{job.phase=phase;job.message=message;}
       });
       const repository = this.userContext(user).mediaRepository;

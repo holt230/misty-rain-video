@@ -39,6 +39,48 @@ test('解压只跳过与已核对压缩包同名的外层目录，正片与集�
   assert.throws(()=>select({...file,...changed}),{code:'ARCHIVE_EPISODE_UNCONFIRMED'});
  }
 });
+
+test('完美世界分季压缩包保存时重新确认官方版本，并检查解压出的正片集号', async t => {
+ const dir = await fs.mkdtemp('/tmp/misty-season-import-');
+ t.after(() => fs.rm(dir, { recursive: true, force: true }));
+ const user = {username: 'viewer'};
+ const request = {title: '完美世界', category: 'anime', year: '2021', episode: 288,
+  shareUrl: 'https://pan.quark.cn/s/season', archiveFid: 'packed'};
+ const root = 'W 玩美师姐 4K 更新至288集';
+ const source = {url: request.shareUrl, work_title: '完美世界 第五季', category: 'anime', year: '2024', source: 'quark4k'};
+ const episode = {fid: 'ep288', fileName: '288.mp4', episodeNumber: 288, sourcePath: '/288'};
+ let works = [{title: request.title, category: 'anime', year: '2021', latestEpisode: 289, platform: '腾讯视频'}];
+ let prepared = 0, writes = 0;
+ const service = new ArchiveImportService(dir, {
+  gateway: {
+   getShareDetails: async () => ({title: root, entries: [
+    {fid: 'packed', name: '288.zip', isArchive: true, episodeNumber: 288}
+   ]}),
+   prepareArchiveImport: async () => { prepared++; return {state: {}}; },
+   finalizeArchiveImport: async (result, input, row, _user, options) => {
+    assert.equal(options.officialLatest, 289);
+    assert.equal(selectArchiveEpisode([episode], input, row, '288.zip', options), episode);
+    assert.throws(() => selectArchiveEpisode([{...episode, fileName: '完美世界 第四季 E288.mp4'}], input, row, '288.zip', options));
+    return {item: {quarkFid: 'saved', title: input.title, year: input.year}, state: result.state};
+   },
+   cleanupArchiveStage: async () => {}
+  },
+  resourceSearch: {search: async () => ({merged_by_type: {quark: [source]}})},
+  officialProgress: {lookup: async () => ({works})},
+  userContext: () => ({mediaRepository: {save: item => { assert.equal(item.year, '2021'); writes++; }}})
+ });
+ const execute = async () => {
+  const job = await service.start(request, user);
+  await service.active.get(job.id);
+  return service.get(job.id, user);
+ };
+ works.push({...works[0], year: '2024'});
+ assert.equal((await execute()).status, 'failed');
+ assert.equal(prepared, 0);
+ works.pop();
+ assert.equal((await execute()).status, 'success');
+ assert.equal(writes, 1);
+});
 const forum=(title,url)=>({data:[{type:'discussions',id:'188',attributes:{title,createdAt:'2024-11-04T03:25:10Z'},relationships:{firstPost:{data:{id:'1'}}}}],included:[{type:'posts',id:'1',attributes:{contentHtml:'<p><a href="'+url+'">分享链接</a></p>'}}]});
 test('绝世唐门可按验证过的别名识别论坛帖子，年份修正只作用于已核实帖子',()=>{
  const p=forum('动漫《斗罗大陆2 斗罗大陆之绝世唐门》 (2024) 4K 夸克网盘下载','https://pan.quark.cn/s/current');

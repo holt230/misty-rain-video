@@ -10,6 +10,7 @@ export interface ArchiveBatchPreview {
   existingEpisodes: number[]; plannedEpisodes: number[]; missingEpisodes: number[];
   totalArchiveBytes: number; totalVideoBytes: number; recommendedFreeBytes: number; freeBytes?: number; unavailableSources: number; qualities: string[];
   canStart: boolean; reason: string;
+  searchIncomplete?: boolean;
 }
 export interface ArchiveBatchJob {
   id: string; title: string; category: 'tv'; targetFid: string; status: 'running' | 'success' | 'failed' | 'paused';

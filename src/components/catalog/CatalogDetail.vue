@@ -122,6 +122,7 @@ useDialog(root, () => true, () => { if (selectedPerson.value) void closePerson()
         <button v-if="hasEpisodes" type="button" class="cinema-button detail-episode-toggle" :aria-expanded="episodesOpen" aria-controls="detail-episode-list" @click="episodesOpen = !episodesOpen">选集<ChevronDown aria-hidden="true" /></button>
       </div>
       <p v-if="unversionedLibrary && !inLibrary" class="detail-play-note">同名影片未标注年份，可能是另一个版本。</p>
+      <p v-else-if="!inLibrary && item.category === 'tv'" class="detail-play-note">会先检查剧集是否齐全，再加入片库。</p>
       <div v-if="hasEpisodes" v-show="episodesOpen" id="detail-episode-list" class="detail-episodes" role="group" :aria-label="inLibrary ? '选集' : '同名影片选集'">
         <button v-for="episode in ownedEpisodes" :key="episode" type="button" :aria-label="`播放第 ${episode} 集`" @click="emit('episode', episode)">{{ episode }}</button>
       </div>

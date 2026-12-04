@@ -1,6 +1,6 @@
 // Pure identity rules shared by storage and background source maintenance.
 import { pinyin, polyphonic } from 'pinyin-pro';
-import { isExactWorkTitle, isTheatricalTitle, searchTitleKey, seasonQuery, workFormat, workTitleKeys } from './searchTitles.js';
+import { isExactWorkTitle, isLaterAnimeSeason, isTheatricalTitle, searchTitleKey, seasonQuery, workFormat, workTitleKeys } from './searchTitles.js';
 
 const chineseNumbers = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
 export const seasonNumber = value => {
@@ -59,12 +59,14 @@ const seasonsIn = text => [...String(text || '').matchAll(seasonMarker)].map(mat
 const qualityFolder = name => releaseTags.test(cleanTitle(name.replace(seasonMarker, '')));
 const episodeMarker = /(?:s\d{1,2}[ ._-]*)?(?:ep?|episode)[ ._-]*\d{1,4}|第\s*\d{1,4}\s*[集话期]/i;
 const numericName = /^(?:\d{1,4}(?![\dkp])|(?:s\d{1,2}[ ._-]*)?(?:ep?|episode)[ ._-]*\d{1,4}|第\s*\d{1,4}\s*[集话期])/i;
-const indexedTvDirectories = new Map([['多喜一家人', '多喜'], ['折月亮', '【z】折丨y越亮']]);
+const indexedTvDirectories = new Map([
+  ['多喜一家人', '多喜'], ['折月亮', '【z】折丨y越亮'], ['两京十五日:2026', 'liangjin15-ri']
+]);
 const directoryKey = value => String(value || '').normalize('NFKC').trim().toLowerCase();
 
 // Strip only a complete release suffix. A numeric update label can legitimately differ
 // between the share header and its newer directory listing.
-function readingMatches(title, directory, year, allowRomanized, seasonScoped = false, datedDirectory = false) {
+function readingMatches(title, directory, year, allowRomanized, seasonScoped = false, datedDirectory = false, allowAlternativeReading = false) {
   const titleKey = cleanTitle(title);
   if (!isReadingTitle(titleKey)) return false;
   const marked = /^(?:[A-Z]\s+|【[A-Z]】)/i.test(directory);
@@ -79,6 +81,11 @@ function readingMatches(title, directory, year, allowRomanized, seasonScoped = f
   const readings = polyphonic(text, { type: 'array', toneType: 'none' });
   const differences = expected.flatMap((syllable, i) => readings[i]?.includes(syllable) ? [] : [i]);
   if (!differences.length) return true;
+  if (allowAlternativeReading && length >= 4 && differences.length === 1 && (marked || dated)) {
+    const index = differences[0];
+    const alternatives = polyphonic(titleKey[index], { type: 'array', toneType: 'none' })[0];
+    if (alternatives.some(syllable => readings[index]?.includes(syllable))) return true;
+  }
   // A near reading alone never identifies a series. This path also requires a matching release year,
   // an unchanged two-character prefix and the requested season on the actual file or enclosing folder.
   if (!seasonScoped || !dated || length < 4 || differences.length !== 1 || text.slice(0, 2) !== titleKey.slice(0, 2)) return false;
@@ -87,15 +94,18 @@ function readingMatches(title, directory, year, allowRomanized, seasonScoped = f
 }
 
 /** A share identifies the edition; only the returned files can contribute episodes or be selected. */
-export function matchingShareFiles(work, details, publication = {}, { allowUnspecifiedSeason = false } = {}) {
+export function matchingShareFiles(work, details, publication = {}, { allowUnspecifiedSeason = false, officialLatest = 0 } = {}) {
   work = { ...work, category: workFormat(work.title, work.category) };
   const theatrical = work.category === 'movie' && isTheatricalTitle(work.title);
   const publicationCategory = workFormat(work.title, publication.category);
   const postedTitle = publication.workTitle || publication.work_title || '';
   const share = String(details.title || '').normalize('NFKC').trim();
   const year = work.year || publication.year;
+  const laterSeason = allowUnspecifiedSeason && isLaterAnimeSeason(work, publication);
   if ((postedTitle && !isExactWorkTitle(work.title, postedTitle)) || (publicationCategory && publicationCategory !== work.category)
-    || (work.year && publication.year && work.year !== publication.year)) return [];
+    || (work.year && publication.year && work.year !== publication.year && !laterSeason)) return [];
+  if (laterSeason && (!Number.isInteger(officialLatest) || officialLatest <= 0 || officialLatest > 5000)) return [];
+  const wanted = seasonsIn(work.title)[0] ?? seasonsIn(postedTitle)[0];
   const trusted = Boolean(postedTitle && /^\d{4}$/.test(publication.year || '') && publicationCategory === work.category
     && ['erxiaopan', 'quark4k'].includes(publication.source));
   const titles = [work.title, postedTitle, ...(trusted ? publication.workTitleAliases || [] : [])].filter(Boolean).flatMap(workTitleKeys);
@@ -118,15 +128,17 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
   const conflict = text => supplemental.test(text.replace(work.title, ''))
     || /特别篇|番外|外传/.test(text.replace(work.title, ''))
     || (!theatrical && isTheatricalTitle(text.replace(work.title, '')))
-    || (year && years(text).some(y => y !== year && !work.title.includes(y)));
+    || (year && years(text).some(y => y !== year && !work.title.includes(y)
+      && !(laterSeason && y === publication.year && seasonsIn(text).includes(wanted))));
   if (conflict(datedDirectoryTitle(share))) return [];
-  const wanted = seasonsIn(work.title)[0] ?? seasonsIn(postedTitle)[0];
   const rootSeasons = seasonsIn(share);
   const season = wanted ?? (allowUnspecifiedSeason && work.category !== 'tv' ? rootSeasons[0] : 1);
   const wrongSeason = list => new Set(list).size > 1 || (season !== undefined && list.some(n => n !== season));
   if (wrongSeason(rootSeasons)) return [];
+  const workKey = cleanTitle(work.title);
   const knownAlias = trusted && work.category === 'tv' && publication.source === 'erxiaopan'
-    && workTitleKeys(work.title).includes(cleanTitle(postedTitle)) ? indexedTvDirectories.get(cleanTitle(work.title)) : undefined;
+    && workTitleKeys(work.title).includes(cleanTitle(postedTitle))
+    ? indexedTvDirectories.get(`${workKey}:${year}`) ?? indexedTvDirectories.get(workKey) : undefined;
   const seasonTitle = seasonQuery(work.title) || seasonQuery(postedTitle);
   const evidence = new Map();
   function directoryEvidence(name) {
@@ -138,7 +150,7 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
       && prefix.length >= Math.ceil(work.title.length / 2) && titleMatches(work.title, (publication.title || '').replace(/^(?:【[^】]+】\s*)+/u, ''));
     let match = '';
     if (datedTitle !== name || named(name) || (postedTitle && named(prefixed)) || publicPrefix || (knownAlias && knownAlias === directoryKey(name))) match = 'title';
-    else if (trusted && [...postedReadings, knownAlias, ...(theatrical ? [work.title] : [])].filter(Boolean).some(title => readingMatches(title, name, year, work.category !== 'movie'))) {
+    else if (trusted && [...postedReadings, knownAlias, ...(theatrical ? [work.title] : [])].filter(Boolean).some(title => readingMatches(title, name, year, work.category !== 'movie', false, false, work.category === 'tv'))) {
       match = work.category !== 'movie' ? 'title' : theatrical && isTheatricalTitle(name) ? 'feature-reading' : 'verify-runtime';
     } else if (trusted && seasonTitle && (titleMatches(seasonTitle.base, prefixed) || readingMatches(seasonTitle.base, name, year, false, true))) {
       match = 'verify-season';
@@ -147,6 +159,8 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
     return match;
   }
   const rootMatch = directoryEvidence(share);
+  const directoryEpisode = name => directoryEvidence(name) === 'title'
+    ? Number(name.match(/更新至?\s*第?\s*(\d{1,4})\s*[集话]/u)?.[1] || 0) : 0;
   const singleFeature = theatrical && trusted && !publication.runtimeMinutes
     && details.entries.filter(entry => entry.isVideo && !supplemental.test(entry.name)).length === 1;
   const folders = new Map(details.entries.filter(entry => entry.isDirectory).map(entry => [entry.fid, entry.name]));
@@ -177,6 +191,18 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
     if (parents.some(part => !part) || conflict(stem) || parents.some(part => conflict(datedDirectoryTitle(part)))) return false;
     const fileSeasons = [...rootSeasons, ...parents.flatMap(seasonsIn), ...seasonsIn(stem), ...(entry.seasonNumber ? [entry.seasonNumber] : [])];
     if (wrongSeason(fileSeasons)) return false;
+    if (laterSeason) {
+      const number = entry.episodeNumber;
+      if (!Number.isInteger(number) || number <= 0 || number > officialLatest) return false;
+      if (!fileSeasons.includes(wanted)) {
+        // A verified series may use continuous numbering in a release with an older update label.
+        const hasNumbering = [share, ...parents].some(name => {
+          const latest = directoryEpisode(name);
+          return latest >= number && latest <= officialLatest;
+        });
+        if (!hasNumbering) return false;
+      }
+    }
     let context = rootMatch;
     for (const part of parents) {
       if (part === share || qualityFolder(part)) continue;

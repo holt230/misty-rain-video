@@ -1,4 +1,4 @@
-import { isExactWorkTitle } from './searchTitles.js';
+import { isExactWorkTitle, isLaterAnimeSeason } from './searchTitles.js';
 import { matchingShareFiles } from './libraryPolicy.js';
 const supported = new Set(['zip', 'rar', '7z']);
 export const archiveFormat = name => String(name || '').match(/\.(zip|rar|7z|iso)$/i)?.[1].toLowerCase() || '';
@@ -21,9 +21,9 @@ export function requireArchiveCapacity(capability, bytes) {
   if (capability.freeBytes < bytes * 3) throw archiveError('网盘空间不足，请清理后重试。', 'QUARK_ARCHIVE_SPACE_REQUIRED');
 }
 
-export function selectArchiveEpisode(episodes, request, publication, archiveName = '') {
+export function selectArchiveEpisode(episodes, request, publication, archiveName = '', { officialLatest = 0 } = {}) {
   if (!publication || !isExactWorkTitle(request.title, publication.work_title || '')
-    || publication.category !== request.category || (request.year && publication.year && request.year !== publication.year)) {
+    || publication.category !== request.category || (request.year && publication.year && request.year !== publication.year && !isLaterAnimeSeason(request, publication))) {
     throw archiveError('资源发布信息与所选作品版本不符，未入库。', 'ARCHIVE_WORK_MISMATCH');
   }
   const number = Number(request.episode);
@@ -35,7 +35,7 @@ export function selectArchiveEpisode(episodes, request, publication, archiveName
     if (wrapper && pathNames[0]?.normalize('NFKC') === wrapper) pathNames.shift();
     return { ...item, name: item.fileName, isVideo: true, pathNames: pathNames.filter(part => part !== String(number)) };
   });
-  const exact = matchingShareFiles(request, { title: publication.work_title, entries }, publication, { allowUnspecifiedSeason: true });
+  const exact = matchingShareFiles(request, { title: publication.work_title, entries }, publication, { allowUnspecifiedSeason: true, officialLatest });
   if (exact.length !== 1) throw archiveError(exact.length ? '解压出了多个同集正片，暂不能自动选择版本。' : '解压后未确认所选作品和集数的正片，未入库。', 'ARCHIVE_EPISODE_UNCONFIRMED');
   return episodes.find(item => item.fid === exact[0].fid);
 }

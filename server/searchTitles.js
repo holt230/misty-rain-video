@@ -32,6 +32,17 @@ export function sameWorkEdition(left, right) {
   return Boolean(a[0] && a.some(key => b.includes(key)));
 }
 
+// A numbered season may carry its own release year in a series-level anime search.
+// This admits a publication for inspection; its actual files still need edition evidence.
+export function isLaterAnimeSeason(work, publication) {
+  if (work.category !== 'anime' || publication.category !== 'anime' || isTheatricalTitle(work.title)
+    || !['erxiaopan', 'quark4k'].includes(publication.source)
+    || !/^(?:19|20)\d{2}$/.test(work.year || '') || !/^(?:19|20)\d{2}$/.test(publication.year || '')
+    || Number(publication.year) <= Number(work.year)) return false;
+  const posted = seasonQuery(publication.workTitle || publication.work_title || '');
+  return Boolean(posted && posted.number > 1 && searchTitleKey(posted.base) === searchTitleKey(work.title));
+}
+
 export function workTitleKeys(title) {
   const text = String(title || '').normalize('NFKC');
   const key = searchTitleKey(text);
