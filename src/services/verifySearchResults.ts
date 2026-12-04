@@ -53,7 +53,7 @@ export async function verifySearchResults(resources: ResourceItem[], options: Op
           ? resource.category || matchResource(options.title, resource.title).inferred : options.category;
         if (!category) { reasons.push('无法确认作品类型。'); return; }
         const format = workFormat(options.title, category);
-        const details = matchedShareDetails({ title: options.title, category, year: options.year || resource.year }, raw, resource, true);
+        const details = matchedShareDetails({ title: options.title, category, year: options.year || resource.year }, raw, resource, true, options.officialLatest);
         const folders = new Map(details.entries.filter(entry => entry.isDirectory).map(entry => [entry.fid, entry.name]));
         const color = (file: QuarkShareDetails['entries'][number]) => fileSourceColor(file, folders, resource.title);
         const compareFiles = (a: QuarkShareDetails['entries'][number], b: QuarkShareDetails['entries'][number]) =>

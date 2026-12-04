@@ -76,6 +76,7 @@ const {
   quarkResources,
   searchError,
   searchNotice,
+  searchReview,
   searchPending,
   searchKeyword,
   searchCategory,
@@ -474,8 +475,8 @@ const handleSaveCard = async (media: MediaItem, targetCat?: CategoryType, bestRe
   const cardToSave: MediaItem = {
     ...media,
     category: cat,
-    title: bestRes?.verification && !media.quarkFid ? bestRes.workTitle || media.title : media.title,
-    year: bestRes?.year || media.year,
+    title: bestRes?.verification && !media.quarkFid && !media.catalogId ? bestRes.workTitle || media.title : media.title,
+    year: media.year || bestRes?.year,
     quarkSelectionFids: selectedFids ?? bestRes?.verification?.selectedFids,
     quarkRequiredEpisodes: bestRes?.verification?.requiredEpisodes,
     quarkVerifiedShareTitle: bestRes?.verification?.shareTitle,
@@ -793,7 +794,7 @@ const showSavedLibrary = () => {
     <CatalogDetail v-if="catalogDetail && !isEmbedPlayerOpen && !isTransferOpen" :item="catalogDetail" @resolved="resolveCatalogItem" :in-library="!!detailCopy" :play-label="playLabel(detailCopy?.quarkFid)" :owned-episodes="detailPlayable?.localEpisodeNumbers" @episode="detailPlayable && playSearchLibraryMedia(detailPlayable, $event)" :unversioned-library="!!unversionedCatalogMedia" @close="closeCatalogDetail" @play="startCatalogPlayback()" @sources="startCatalogPlayback(false)" />
     <QuarkEmbedPlayerModal ref="playerPageRef" v-if="isEmbedPlayerOpen" :is-open="isEmbedPlayerOpen" :media="embedPlayingMedia" :username="user.username" :history-entry="selectedHistoryEntry" :requested-episode="requestedLibraryEpisode" @close="closeEmbedPlayer" @re-search="handleReSearch" @open-auth-settings="openPlaybackAuth" @history-updated="receivePlaybackHistory" />
     <Teleport defer to="#discovery-results" :disabled="!inlineFind">
-<QuarkTransferModal :inline="inlineFind" :saved-play-label="playLabel(transferSavedMedia?.quarkFid)" ref="transferPageRef" v-if="isTransferOpen" :is-open="isTransferOpen" :is-analyzing="isAnalyzing || !!automaticStatus" :automatic-status="automaticStatus" @cancel-automatic="cancelAutomatic" :play-after-save="playAfterTransfer" :media="selectedMedia" :current-category="currentCategory" :quark-resources="quarkResources" :search-error="searchError" :search-notice="automaticNotice || searchNotice" :search-pending="searchPending" :search-keyword="searchKeyword" :search-category="searchCategory" :is-saving="isSavingTransfer" :saving-resource-id="savingResourceId" :saving-message="archiveImportMessage" :save-error="saveError" :failed-resource-id="failedResourceId" @open-auth-settings="openPlaybackAuth" @close="closeTransferPanel" @retry-search="retryTransferSearch" @search="searchTransferResources" :official-progress="officialProgress" :official-checked-at="officialCheckedAt" :official-notice="officialNotice" :search-phase="searchPhase" :verification-progress="verificationProgress" :search-needs-auth="searchNeedsAuth" :saved-media="transferSavedMedia" :saved-summary="transferSavedSummary" :saved-batch="transferBatch" :batch-preview="archiveBatchPreview" :resuming-batch="!!resumingArchiveBatch" :batch-resume-error="batchResumeError" @stop-batch="stopBatch" @resume-batch="resumeArchiveBatch" @play-saved="playSavedTransfer" @view-library="showSavedLibrary" @save-to-cards="handleSaveCard" />
+<QuarkTransferModal :inline="inlineFind" :saved-play-label="playLabel(transferSavedMedia?.quarkFid)" ref="transferPageRef" v-if="isTransferOpen" :is-open="isTransferOpen" :is-analyzing="isAnalyzing || !!automaticStatus" :automatic-status="automaticStatus" @cancel-automatic="cancelAutomatic" :play-after-save="playAfterTransfer" :media="selectedMedia" :current-category="currentCategory" :quark-resources="quarkResources" :search-error="searchError" :search-notice="automaticNotice || searchNotice" :search-review="searchReview" :search-pending="searchPending" :search-keyword="searchKeyword" :search-category="searchCategory" :is-saving="isSavingTransfer" :saving-resource-id="savingResourceId" :saving-message="archiveImportMessage" :save-error="saveError" :failed-resource-id="failedResourceId" @open-auth-settings="openPlaybackAuth" @close="closeTransferPanel" @retry-search="retryTransferSearch" @search="searchTransferResources" :official-progress="officialProgress" :official-checked-at="officialCheckedAt" :official-notice="officialNotice" :search-phase="searchPhase" :verification-progress="verificationProgress" :search-needs-auth="searchNeedsAuth" :saved-media="transferSavedMedia" :saved-summary="transferSavedSummary" :saved-batch="transferBatch" :batch-preview="archiveBatchPreview" :resuming-batch="!!resumingArchiveBatch" :batch-resume-error="batchResumeError" @stop-batch="stopBatch" @resume-batch="resumeArchiveBatch" @play-saved="playSavedTransfer" @view-library="showSavedLibrary" @save-to-cards="handleSaveCard" />
     </Teleport>
     <DeleteMediaConfirm :open="!!deletingMedia" :media="deletingMedia" :deleting="isDeletingMedia" @cancel="closeDeleteDialog" @confirm="confirmDeleteMedia" />
     <CategoryPickerSheet :open="!!categoryMedia" :media="categoryMedia" :saving="isSavingCategory" @cancel="closeCategoryPicker" @select="selectMediaCategory" />

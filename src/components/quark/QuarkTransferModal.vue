@@ -25,6 +25,7 @@ const props = defineProps<{
   quarkResources: ResourceItem[];
   searchError?: string;
   searchNotice?: string;
+  searchReview?: { hasShares: boolean; partial: boolean };
   searchPending?: boolean;
   searchKeyword?: string;
   searchCategory?: SearchCategory;
@@ -105,6 +106,7 @@ const officialAvailability = computed(() => {
   if (props.searchError) return '片源查询未完成，暂时无法确认最新一集是否可用。';
   const found = props.quarkResources.some(resource => resource.verification?.requiredEpisodes.includes(latest));
   if (!found && props.quarkResources.some(resource=>resource.archivePreparation?.episode===latest)) return '已找到第 ' + latest + ' 集资源，保存时会确认是否可播放。';
+  if (!found && props.searchReview?.partial) return '部分来源还没查完，暂时无法确认最新一集是否可用。';
   return found ? `本次已找到官方最新第 ${latest} 集。` : `本次暂未找到官方最新第 ${latest} 集。`;
 });
 const saveCategory = (resource: ResourceItem): CategoryType => targetCategory.value === 'all' ? resource.category || props.media?.category || props.currentCategory : targetCategory.value;
@@ -124,6 +126,26 @@ const filteredResources = computed(() => {
   return [...resources].sort((left, right) => (right.verification?.latestEpisode ?? right.latestEpisode ?? resourceEpisode(right.title)) - (left.verification?.latestEpisode ?? left.latestEpisode ?? resourceEpisode(left.title)));
 });
 const visibleResources = computed(() => filteredResources.value.slice(0, visibleCount.value));
+const emptyFeedback = computed(() => {
+  if (resultFilter.value !== 'all' && rankedQuarkResources.value.length) return { title: '当前筛选没有结果', detail: '', action: 'clear' };
+  if (props.searchNeedsAuth) return { title: '需要连接夸克网盘', detail: '连接后才能检查分享里的视频。', action: 'auth' };
+  const partial = props.searchReview?.partial;
+  if (props.searchReview?.hasShares) return {
+    title: '暂未确认有可播放的片源',
+    detail: [
+      props.searchError ? '有分享没能检查完。' : props.searchNotice || '还没有核对到可播放的正片。',
+      partial ? '还有部分来源暂时没响应。' : ''
+    ].filter(Boolean).join(''),
+    action: 'retry'
+  };
+  if (props.searchError || partial) return {
+    title: '这次搜索没查完', detail: props.searchError || '部分来源暂时没响应。', action: 'retry'
+  };
+  return {
+    title: props.searchNotice || `未找到《${targetTitle.value}》的可用片源。`, detail: '',
+    action: !props.inline && props.media?.catalogId && !props.media.quarkFid ? 'back' : 'edit'
+  };
+});
 const hasMoreResources = computed(() => visibleResources.value.length < filteredResources.value.length);
 const usesArchiveAction = (resource: ResourceItem) => Boolean(resource.archivePreparation
   && (!resource.verification || (resource.archivePreparation.batchEligible && resource.verification.complete === false)));
@@ -133,7 +155,7 @@ const resourceAction = (resource: ResourceItem) => {
   if (props.failedResourceId === resource.id && props.saveError) return props.saveError.needsSearch ? '重新搜索' : '重新核对';
   if (resource.batchEligible) {
     const preview = props.batchPreview?.resourceId === resource.id ? props.batchPreview.plan : null;
-    return preview?.canStart ? '开始补齐' : preview ? '重新检查' : replacingSource.value && props.officialProgress ? '检查缺集' : '检查可存集数';
+    return preview?.canStart ? '开始补齐' : preview ? '重新检查' : '检查缺集';
   }
   if (resource.archivePreparation && usesArchiveAction(resource)) {
     return `保存第 ${resource.archivePreparation.episode} 集`;
@@ -305,7 +327,7 @@ useDialog(dialogRef, () => props.isOpen && !props.inline, requestBack);
         <strong>{{ rankedQuarkResources.length }}</strong>
         <span>个结果</span>
       </div>
-      <p v-if="!detailResource && !savedMedia && !searchBusy && !officialProgress && !batchPreview && !saveError && rankedQuarkResources.some(row => row.batchEligible)" class="result-summary" role="status">已找到剧集资源。暂未确认播出平台更新到了哪一集，保存前会再检查。</p>
+      <p v-if="!detailResource && !savedMedia && !searchBusy && !officialProgress && !batchPreview && !saveError && rankedQuarkResources.some(row => row.batchEligible)" class="result-summary" role="status">已找到剧集资源，还没确认更新到第几集。点「检查缺集」可再核对，集齐后才能保存整剧。</p>
       <p v-if="!detailResource && !savedMedia && !searchBusy && searchNotice && rankedQuarkResources.length" class="result-summary" role="status">{{ searchNotice }}</p>
 
       <div v-if="!detailResource && !savedMedia && !searchBusy && !searchError && rankedQuarkResources.length > 1" class="result-filters" role="radiogroup" aria-label="资源筛选">
@@ -362,7 +384,7 @@ useDialog(dialogRef, () => props.isOpen && !props.inline, requestBack);
 
         <template v-else>
           <div v-if="visibleResources.length > 0" class="resource-rows" :class="{ 'verified-single': soleResult }">
-            <div v-if="soleResult && visibleResources[0]?.verification" class="ready-heading" role="status"><Check aria-hidden="true" /><div><strong>{{ visibleResources[0].batchEligible ? '已找到剧集资源' : '已找到，可以保存到片库' }}</strong><p>{{ visibleResources[0].batchEligible ? '继续核对官方进度与片库缺集。' : '实际视频已核对，保存后即可从片库播放。' }}</p></div></div>
+            <div v-if="soleResult && visibleResources[0]?.verification && !visibleResources[0].batchEligible" class="ready-heading" role="status"><Check aria-hidden="true" /><div><strong>已找到，可以保存到片库</strong><p>实际视频已核对，保存后即可从片库播放。</p></div></div>
             <div
               v-for="res in visibleResources"
               :key="res.id"
@@ -394,7 +416,7 @@ useDialog(dialogRef, () => props.isOpen && !props.inline, requestBack);
                     <strong v-if="batchPreview.plan.plannedEpisodes.length">{{ batchPreview.plan.canStart ? '计划补齐' : '本次找到' }}{{ episodeRangeLabel(batchPreview.plan.plannedEpisodes) }} · 共 {{ batchPreview.plan.plannedEpisodes.length }} 集</strong>
                     <strong v-else>片库已有 {{ batchPreview.plan.existingEpisodes.length }} 集</strong>
                     <span>{{ batchPreview.plan.officialPlatform || '播出平台' }}已更新至第 {{ batchPreview.plan.officialLatest }} 集。片库已有 {{ batchPreview.plan.existingEpisodes.length }} 集。</span>
-                    <span v-if="batchPreview.plan.missingEpisodes.length">暂未找到{{ episodeRangeLabel(batchPreview.plan.missingEpisodes) }}，无法补齐。</span>
+                    <span v-if="batchPreview.plan.missingEpisodes.length">{{ batchPreview.plan.searchIncomplete ? '尚未核对到' : '查完后仍未找到' }}{{ episodeRangeLabel(batchPreview.plan.missingEpisodes) }}。</span>
                     <span v-if="batchPreview.plan.canStart">建议预留约 {{ archiveBytes(batchPreview.plan.recommendedFreeBytes) }} 网盘空间，当前可用 {{ batchPreview.plan.freeBytes == null ? '未确认' : archiveBytes(batchPreview.plan.freeBytes) }}。</span>
                     <span v-if="batchPreview.plan.canStart && batchPreview.plan.totalArchiveBytes">补齐后可在片库观看，临时文件会进入回收站。</span>
                     <span v-if="batchPreview.plan.reason">{{ batchPreview.plan.reason }}</span>
@@ -422,13 +444,16 @@ useDialog(dialogRef, () => props.isOpen && !props.inline, requestBack);
           </div>
 
           <div v-else class="empty-notice" :role="searchError ? 'alert' : 'status'">
-            <span>{{ searchError || (resultFilter === 'all' ? searchNotice || `未找到《${searchKeyword || media.title}》的可用资源。` : '当前筛选没有结果。') }}</span>
-            <button v-if="searchNeedsAuth" type="button" class="retry-search-button" @click="emit('open-auth-settings')">前往认证设置</button>
-            <button v-if="searchError || resultFilter === 'all'" type="button" class="retry-search-button" :disabled="isSaving" @click="emit('retry-search')">
+            <strong>{{ emptyFeedback.title }}</strong>
+            <p v-if="emptyFeedback.detail">{{ emptyFeedback.detail }}</p>
+            <button v-if="emptyFeedback.action === 'auth'" type="button" class="retry-search-button" @click="emit('open-auth-settings')">连接网盘</button>
+            <button v-else-if="emptyFeedback.action === 'retry'" type="button" class="retry-search-button" :disabled="isSaving" @click="emit('retry-search')">
               <RefreshCw aria-hidden="true" />
               重新搜索
             </button>
-            <button v-else type="button" class="retry-search-button" @click="resultFilter = 'all'">查看全部结果</button>
+            <button v-else-if="emptyFeedback.action === 'clear'" type="button" class="retry-search-button" @click="resultFilter = 'all'">查看全部结果</button>
+            <button v-else-if="emptyFeedback.action === 'back'" type="button" class="retry-search-button" @click="requestClose">返回影片详情</button>
+            <button v-else type="button" class="retry-search-button" @click="searchInput?.focus()">修改片名</button>
           </div>
         </template>
       </div>
@@ -516,7 +541,8 @@ useDialog(dialogRef, () => props.isOpen && !props.inline, requestBack);
 .btn-details:hover:not(:disabled) { background: var(--glass-bg-hover); }
 .resource-save-error { margin-top: 12px; }
 .empty-notice { padding: 40px 16px; color: var(--text-secondary); text-align: center; font-size: .9rem; }
-.empty-notice > span { display: block; }
+.empty-notice > strong { display: block; color: var(--text-primary); font-weight: 650; }
+.empty-notice > p { margin: 8px auto 0; max-width: 28em; line-height: 1.6; }
 .retry-search-button, .load-more-button { display: inline-flex; min-height: 46px; align-items: center; justify-content: center; gap: 7px; margin-top: 16px; padding: 0 18px; border: 0; border-radius: var(--cinema-radius-control); color: var(--liquid-accent); background: transparent; font-size: .84rem; }
 .retry-search-button svg { width: 17px; height: 17px; }
 .load-more-button { width: 100%; margin-top: 0; }

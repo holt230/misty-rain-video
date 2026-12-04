@@ -8,6 +8,14 @@ const xianni=JSON.parse(fs.readFileSync('test/fixtures/official-progress/xianni.
 const compiled=await build({entryPoints:['src/services/officialProgress.ts'],bundle:true,write:false,format:'esm',define:{'import.meta.env.BASE_URL':'"/"'},logLevel:'silent'});
 const {chooseOfficialProgress,confirmedEpisodeTitles,readOfficialProgress}=await import(`data:text/javascript;base64,${Buffer.from(compiled.outputFiles[0].text).toString('base64')}`);
 
+test('分季发布帖保留唯一同名动漫的官方进度，不替同名翻拍选择版本', () => {
+ const word = '完美世界';
+ const original = {id: 'series', title: word, category: 'anime', year: '2021', platform: '腾讯视频', latestEpisode: 288};
+ const post = {title: word + ' 第五季 (2024)', workTitle: word + ' 第五季', category: 'anime', year: '2024', source: 'quark4k'};
+ assert.equal(chooseOfficialProgress({works: [original]}, word, 'anime', [post], '2021'), original);
+ assert.equal(chooseOfficialProgress({works: [original, {...original, id: 'remake', year: '2024'}]}, word, 'anime', [post], '2021'), undefined);
+});
+
 test('真实腾讯目录：斗破为219正片而非230目录条目，仙逆168为预告只取167',()=>{
  const finished=parseOfficialProgress(doupo,'斗破苍穹','anime');
  assert.equal(finished.length,1);assert.equal(finished[0].latestEpisode,219);assert.equal(finished[0].completed,true);

@@ -63,7 +63,7 @@ export const createApiContext = ({ dataDir = path.resolve(__dirname, '..', 'data
     tvPlaybackClient,
     quarkGateway: new QuarkGateway({ credentialStore, libraryConfigStore, tvPlaybackClient })
   };
-  context.archiveImport = new ArchiveImportService(dataDir, { catalog: context.catalog, gateway: context.quarkGateway, resourceSearch: context.resourceSearch, userContext });
+  context.archiveImport = new ArchiveImportService(dataDir, { catalog: context.catalog, officialProgress: context.officialProgress, gateway: context.quarkGateway, resourceSearch: context.resourceSearch, userContext });
   context.archiveBatch = new ArchiveBatchService(dataDir, { gateway: context.quarkGateway, resourceSearch: context.resourceSearch,
     officialProgress: context.officialProgress, catalog: context.catalog, archiveImport: context.archiveImport, userContext });
   context.libraryMaintenance = new LibraryMaintenance(context);

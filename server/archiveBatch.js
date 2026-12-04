@@ -37,6 +37,7 @@ function chooseOfficialWork(progress, input) {
 
 const compareBatchFiles = (a, b) => sourceColorRank(a.colorFormat) - sourceColorRank(b.colorFormat)
   || Number(a.kind === 'archive') - Number(b.kind === 'archive') || a.bytes - b.bytes;
+const expiredShareErrors = new Set(['QUARK_SHARE_UNAVAILABLE', 'QUARK_SHARE_NOT_FOUND', 'QUARK_SHARE_EXPIRED', 'QUARK_SHARE_EMPTY']);
 
 /** Cover the most missing episodes, then prefer a compatible release and save space. */
 export function selectArchiveBatch(groups, missingEpisodes) {
@@ -55,6 +56,27 @@ export function selectArchiveBatch(groups, missingEpisodes) {
     }
   }
   return { items: chosen.sort((a, b) => a.episode - b.episode), missing: [...missing].sort((a, b) => a - b) };
+}
+
+function collectBatchFiles(groups, outstanding, row, detail, work, latest, workTitleAliases) {
+  const folders = new Map(detail.entries.filter(entry => entry.isDirectory).map(entry => [entry.fid, entry.name]));
+  const color = entry => fileSourceColor(entry, folders, row.note || detail.title);
+  const files = matchingShareFiles(work, detail, { ...row, workTitleAliases });
+  for (const entry of files) {
+    if (!Number.isInteger(entry.episodeNumber) || entry.episodeNumber < 1 || entry.episodeNumber > latest
+      || !Number.isFinite(entry.size) || entry.size <= 0) continue;
+    outstanding.delete(entry.episodeNumber);
+    const kind = entry.isArchive ? 'archive' : 'video';
+    const key = `${row.url}\n${entry.parentFid || '0'}\n${kind}`;
+    if (!groups.has(key)) groups.set(key, { key, quality: folders.get(entry.parentFid) || '', episodes: new Map() });
+    const group = groups.get(key), previous = group.episodes.get(entry.episodeNumber);
+    const candidate = { kind, shareUrl: row.url, shareTitle: detail.title, fileCheck: entry.identityTag,
+      ...(entry.isArchive ? { archiveFid: entry.fid } : { fileFid: entry.fid }), episode: entry.episodeNumber,
+      bytes: entry.size, quality: group.quality, colorFormat: color(entry) };
+    if (!previous || (compareBatchFiles(candidate, previous) || entry.fid.localeCompare(previous.fileFid || previous.archiveFid)) < 0) {
+      group.episodes.set(entry.episodeNumber, candidate);
+    }
+  }
 }
 
 const publicBatch = job => ({
@@ -128,48 +150,39 @@ export class ArchiveBatchService {
     const rows = (search?.merged_by_type?.quark || []).filter(row => row.category === 'tv'
       && sameWorkEdition(row.work_title, input.title)
       && (!editionYear || String(row.year || '') === editionYear));
-    if (!previousJob && !rows.some(row => row.url === input.shareUrl)) {
-      throw archiveError(search.partial ? '部分剧集暂时无法查找，请稍后重试。' : '暂时没有找到可用剧集，请稍后重试。', 'ARCHIVE_WORK_MISMATCH', 422);
+    if (!editionYear && new Set(rows.map(row => row.year).filter(Boolean)).size > 1) {
+      throw archiveError('同名剧集有多个年份，暂时无法确认版本。', 'ARCHIVE_WORK_MISMATCH', 422);
     }
     const orderedRows = [...new Map(rows.map(row => [row.url, row])).values()]
-      .sort((a, b) => Number(b.url === input.shareUrl) - Number(a.url === input.shareUrl) || a.url.localeCompare(b.url)).slice(0, 8);
-    const aliases = editionYear ? this.catalog?.matchingAliases?.({ title: input.title, category: 'tv', year: editionYear }) : undefined;
-    const details = new Array(orderedRows.length); let cursor = 0;
-    await Promise.all(Array.from({ length: Math.min(3, orderedRows.length) }, async () => {
-      while (cursor < orderedRows.length) {
-        const index = cursor++, controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 8000);
-        try { details[index] = await this.gateway.getShareDetails({ shareUrl: orderedRows[index].url, passcode: orderedRows[index].password || '' }, { signal: controller.signal }); }
-        catch { details[index] = null; }
-        finally { clearTimeout(timer); }
-      }
-    }));
-
-    const workTitleAliases = await aliases;
-    const groups = new Map();
-    for (const [index, detail] of details.entries()) {
-      if (!detail) continue;
-      const row = orderedRows[index], folders = new Map(detail.entries.filter(entry => entry.isDirectory).map(entry => [entry.fid, entry.name]));
-      const color = entry => fileSourceColor(entry, folders, row.note || detail.title);
-      const files = matchingShareFiles({ title: input.title, category: 'tv', year: editionYear }, detail, { ...row, workTitleAliases });
-      for (const entry of files) {
-        if (!Number.isInteger(entry.episodeNumber) || entry.episodeNumber < 1 || entry.episodeNumber > official.latestEpisode
-          || !Number.isFinite(entry.size) || entry.size <= 0) continue;
-        const kind = entry.isArchive ? 'archive' : 'video';
-        const key = `${row.url}\n${entry.parentFid || '0'}\n${kind}`;
-        if (!groups.has(key)) groups.set(key, { key, quality: folders.get(entry.parentFid) || '', episodes: new Map() });
-        const group = groups.get(key), previous = group.episodes.get(entry.episodeNumber);
-        const candidate = { kind, shareUrl: row.url, shareTitle: detail.title, fileCheck: entry.identityTag,
-          ...(entry.isArchive ? { archiveFid: entry.fid } : { fileFid: entry.fid }), episode: entry.episodeNumber,
-          bytes: entry.size, quality: group.quality, colorFormat: color(entry) };
-        if (!previous || (compareBatchFiles(candidate, previous) || entry.fid.localeCompare(previous.fileFid || previous.archiveFid)) < 0) {
-          group.episodes.set(entry.episodeNumber, candidate);
-        }
-      }
-    }
+      .sort((a, b) => Number(b.url === input.shareUrl) - Number(a.url === input.shareUrl) || a.url.localeCompare(b.url));
     const existingEpisodes = [...new Set(library.episodes.map(item => item.episodeNumber).filter(number => number > 0 && number <= official.latestEpisode))].sort((a, b) => a - b);
     const existing = new Set(existingEpisodes);
     const required = Array.from({ length: official.latestEpisode }, (_, index) => index + 1).filter(number => !existing.has(number));
+    const outstanding = new Set(required);
+    const groups = new Map();
+    const work = { title: input.title, category: 'tv', year: editionYear };
+    const workTitleAliases = editionYear ? await this.catalog?.matchingAliases?.(work) : undefined;
+    const deadline = Date.now() + 18_000;
+    let inspected = 0, unavailableSources = 0, unconfirmedSources = 0;
+    // Compare the first eight sources for quality, then keep looking only while episodes are missing.
+    while (required.length && inspected < orderedRows.length && inspected < 36 && Date.now() < deadline
+      && (inspected < 8 || outstanding.size)) {
+      const end = Math.min(inspected + 3, inspected < 8 ? 8 : 36);
+      const batch = orderedRows.slice(inspected, end);
+      const results = await Promise.allSettled(batch.map(row => this.gateway.getShareDetails({
+        shareUrl: row.url, passcode: row.password || ''
+      }, { signal: AbortSignal.timeout(Math.max(1, Math.min(8000, deadline - Date.now()))) })));
+      inspected += batch.length;
+      for (const [i, result] of results.entries()) {
+        if (result.status === 'fulfilled') collectBatchFiles(groups, outstanding, batch[i], result.value, work, official.latestEpisode, workTitleAliases);
+        else {
+          unavailableSources++;
+          if (!expiredShareErrors.has(result.reason?.code)) unconfirmedSources++;
+        }
+      }
+    }
+    const uncheckedSources = orderedRows.length - inspected;
+    const searchIncomplete = Boolean(search.partial || unconfirmedSources || uncheckedSources);
     const selected = selectArchiveBatch([...groups.values()].map(group => ({ ...group, items: [...group.episodes.values()] })), required);
     const totalArchiveBytes = selected.items.filter(item => item.kind === 'archive').reduce((sum, item) => sum + item.bytes, 0);
     const totalVideoBytes = selected.items.filter(item => item.kind === 'video').reduce((sum, item) => sum + item.bytes, 0);
@@ -177,11 +190,10 @@ export class ArchiveBatchService {
     // archive copy and one similarly sized video per episode, plus headroom.
     const largestArchiveBytes = Math.max(0, ...selected.items.filter(item => item.kind === 'archive').map(item => item.bytes));
     const recommendedFreeBytes = totalVideoBytes + totalArchiveBytes * 2 + largestArchiveBytes;
-    const unavailableSources = details.filter(detail => !detail).length;
     let reason = '';
     if (!required.length) reason = `片库已保存第 1～${official.latestEpisode} 集。`;
-    else if (selected.missing.length) reason = unavailableSources || search.partial
-      ? '部分资源暂时无法访问，请稍后重试。'
+    else if (selected.missing.length) reason = searchIncomplete
+      ? '还有来源未核对完，暂时无法确认能否集齐。'
       : '暂时没有找到全部剧集，请稍后重试。';
     else {
       try {
@@ -200,7 +212,7 @@ export class ArchiveBatchService {
     return { identity, public: { token, title: input.title, targetFid: library.quarkFid,
       officialLatest: official.latestEpisode, officialPlatform: official.platform || '', existingEpisodes,
       plannedEpisodes: selected.items.map(item => item.episode), missingEpisodes: selected.missing,
-      totalArchiveBytes, totalVideoBytes, recommendedFreeBytes, freeBytes: capability.freeBytes, unavailableSources,
+      totalArchiveBytes, totalVideoBytes, recommendedFreeBytes, freeBytes: capability.freeBytes, unavailableSources, uncheckedSources, searchIncomplete,
       qualities: [...new Set(selected.items.map(item => item.quality).filter(Boolean))],
       canStart: Boolean(required.length && !selected.missing.length && !reason), reason } };
   }

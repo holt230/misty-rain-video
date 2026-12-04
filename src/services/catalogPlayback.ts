@@ -75,7 +75,7 @@ export async function prepareCatalogPlayback(item: PlaybackWork, options: Automa
     }
     finally { clearTimeout(inspectionTimer); }
     if (options.cancelled()) return { status: 'cancelled' as const, attempts: checked.size };
-    details = matchedShareDetails(item, details, resource, item.category === 'anime');
+    details = matchedShareDetails(item, details, resource, item.category === 'anime', options.officialLatest);
     if (!details.videoCount) continue;
     const target = item.category === 'tv' ? options.officialLatest || 0 : resource.latestEpisode || resourceEpisode(resource.title);
     const coverage = resourceCompleteness(details, format, target, resource.title);

@@ -11,6 +11,53 @@ const file = n => ({fid:'e'+n,name:`第${n}集.mp4`,isVideo:true,episodeNumber:n
 const details = nums => ({title:'斗破苍穹年番',videoCount:nums.length,entries:nums.map(file)});
 const options = extra => ({title:'斗破苍穹',category:'anime',signal:new AbortController().signal,progress(){},...extra});
 
+test('完美世界的分季年份与首播年份分别核对，正片压缩包可识别但错季和剧场版仍拒绝', async () => {
+ const title = '完美世界';
+ const root = 'W 玩美师姐 4K 更新至288集';
+ const share = { title: root, videoCount: 0, entries: [
+  { fid: 'root', name: root, isDirectory: true },
+  { fid: 'movie', name: '剧场版', isDirectory: true },
+  ...[285, 286, 287, 288].map(n => ({
+   fid: `ep-${n}`, name: `${n}.zip`, episodeNumber: n, isArchive: true, archiveFormat: 'zip', ancestorFids: ['root'], size: 100
+  })),
+  { fid: 'movie-288', name: '288.zip', episodeNumber: 288, isArchive: true, archiveFormat: 'zip', ancestorFids: ['movie'], size: 900 }
+ ] };
+ const row = { ...resource, title: '【动漫】完美世界 第五季 (2024) 4K', workTitle: '完美世界 第五季', year: '2024', source: 'quark4k' };
+ const check = (extra = {}, source = row) => verifySearchResults([source], options({
+  title, year: '2021', officialLatest: 289, inspect: async () => share, ...extra
+ }));
+ const [hit] = (await check()).resources;
+ assert.deepEqual(hit.archivePreparation.availableEpisodes, [285, 286, 287, 288]);
+ assert.equal(hit.archivePreparation.archiveFid, 'ep-288');
+ assert.equal(hit.verification, undefined);
+ assert.deepEqual((await check({ title: title + ' 第四季' })).resources, []);
+ assert.deepEqual((await check({ officialLatest: undefined })).resources, []);
+ assert.deepEqual((await check({}, { ...row, workTitle: title })).resources, []);
+});
+
+test('古乐风华录的多音字和两京十五日的已核实目录均只接受实际正片文件', async () => {
+ for (const sample of [
+  { title: '古乐风华录', root: 'G 孤月风化露 更新至03集', directory: 'G 孤月风化露 更新至12集', source: 'quark4k', number: 12, name: '12.zip', archive: true },
+  { title: '两京十五日', root: 'LIANGJIN15-RI', source: 'erxiaopan', number: 26, name: 'E26.mp4' }
+ ]) {
+  const row = { ...resource, title: sample.title, workTitle: sample.title, year: '2026', category: 'tv', source: sample.source };
+  const entries = [
+   { fid: 'root', name: sample.directory || sample.root, isDirectory: true },
+   { fid: 'ep', name: sample.name, isVideo: !sample.archive, isArchive: Boolean(sample.archive),
+     archiveFormat: sample.archive ? 'zip' : undefined, episodeNumber: sample.number, ancestorFids: ['root'], size: 100 },
+   { fid: 'iso', name: 'E11.iso', isArchive: true, archiveFormat: 'iso', episodeNumber: 11, ancestorFids: ['root'], size: 100 }
+  ];
+  const check = extra => verifySearchResults([{ ...row, ...extra }], options({
+   title: sample.title, year: '2026', category: 'tv', officialLatest: sample.number,
+   inspect: async () => ({ title: sample.root, videoCount: sample.archive ? 0 : 1, entries })
+  }));
+  const [hit] = (await check()).resources;
+  assert.deepEqual(hit.archivePreparation?.availableEpisodes || hit.verification.requiredEpisodes, [sample.number]);
+  assert.deepEqual((await check({ year: '2025' })).resources, []);
+  assert.deepEqual((await check({ source: 'unknown' })).resources, []);
+ }
+});
+
 test('仙逆真实目录：连载月份和臻彩标记不丢正片，错年、错季、ISO 和花絮仍不通过',async()=>{
  const source={...resource,title:'仙逆',workTitle:'仙逆',year:'2023',category:'anime',source:'erxiaopan',latestEpisode:168};
  const video={...file(168),name:'E168.mkv',ancestorFids:['root']};

@@ -2,7 +2,7 @@ import type { ResourceItem, SearchCategory } from '../types/search';
 import type { OfficialProgress, OfficialWorkProgress } from '../types/search';
 import { authFetch } from './authService';
 import { apiUrl } from './appUrl';
-import { hasConflictingOfficialEditions, sameWorkEdition, searchTitleKey, seasonQuery } from '../../server/searchTitles.js';
+import { hasConflictingOfficialEditions, isLaterAnimeSeason, sameWorkEdition, searchTitleKey, seasonQuery } from '../../server/searchTitles.js';
 import { matchesResourceTitle } from './resourceTitles';
 
 export async function readOfficialProgress(title: string, category: SearchCategory, signal: AbortSignal, includeEpisodeTitles = false): Promise<OfficialProgress> {
@@ -68,6 +68,11 @@ export function chooseOfficialProgress(data: OfficialProgress, title: string, ca
     && (!resource.year || resource.year === work.year) && (!resource.category || resource.category === work.category)));
   if (structured.length === 1) return chooseEdition(structured[0]);
   if (structured.length > 1) return undefined;
+  // A season post cannot distinguish two different premiere years of the same series.
+  const series = [...editions.values()].filter(work => work.category === 'anime' && sameWorkEdition(work.title, title));
+  if (series.length === 1 && works.includes(series[0]) && resources.some(resource => isLaterAnimeSeason(series[0], resource))) {
+    return chooseEdition(series[0]);
+  }
   if (resources.some(resource => resource.workTitle)) return undefined;
   const named = works.filter(work => resources.some(resource => matchesResourceTitle(work.title, resource.title)));
   if (named.length === 1) return chooseEdition(named[0]);

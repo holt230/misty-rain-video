@@ -79,10 +79,12 @@ test('部分来源失败且过滤后无匹配项时报告失败，成功的零�
  partial=false;const empty=await new SilentSearchEngine().search('斗破苍穹');assert.equal(empty.success,true);assert.equal(empty.total,0);
 });
 
-test('来源只返回一个非视频分享且标记部分失败时，显示查询未完成与重试，而非最终未找到',async t=>{
+test('来源部分失败时保留已找到的分享核对结果，不用超时覆盖具体原因',async t=>{
  mockFetch(t,async url=>String(url).includes('share-details')?Response.json({code:0,data:{title:'混淆目录',videoCount:0,entries:[{fid:'image',name:'E219.mp3',isVideo:false}]}}):response([{...row('斗破苍穹年番'),work_title:'斗破苍穹年番',category:'anime',latest_episode:219}],{partial:true}));
  const view=useQuarkTransfer();await view.openTransferModal({id:'search-production',title:'斗破苍穹',category:'anime'});
- assert.deepEqual(view.quarkResources.value,[]);assert.match(view.searchError.value,/片源查询未完成/);assert.equal(view.searchNotice.value,'');
+ assert.deepEqual(view.quarkResources.value,[]);assert.equal(view.searchError.value,'');
+ assert.match(view.searchNotice.value,/没有识别到正片视频文件/);
+ assert.deepEqual(view.searchReview.value,{hasShares:true,partial:true});
  view.closeTransferModal();
 });
 

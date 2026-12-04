@@ -215,6 +215,39 @@ test('同名同年的多个真实来源可以补齐缺口，其他年份不会�
   assert.equal(differentEdition.canStart, false); assert.deepEqual(differentEdition.missingEpisodes, [17]);
 });
 
+test('继续查第九条直到补齐，搜索上限不会误报已查完', async t => {
+  const f = await fixture(t);
+  const urls = Array.from({ length: 37 }, (_, i) => `https://pan.quark.cn/s/verified${String(i + 1).padStart(2, '0')}`);
+  const without17 = f.entries.filter(entry => entry.episodeNumber !== 17);
+  const sourceRows = urls.map(url => ({ ...row, url }));
+  let supplying = urls[8];
+  f.service.resourceSearch.search = async () => ({ merged_by_type: { quark: sourceRows } });
+  const calls = [];
+  f.gateway.getShareDetails = async ({ shareUrl }) => {
+    calls.push(shareUrl);
+    return { title: '折月亮', entries: shareUrl === supplying ? f.entries : without17 };
+  };
+  const preview = () => f.service.preview({ ...input, shareUrl: 'https://pan.quark.cn/s/noLongerListed' }, user);
+  const complete = await preview();
+  assert.ok(calls.includes(urls[8]));
+  assert.equal(complete.canStart, true);
+
+  supplying = urls[36];
+  calls.length = 0;
+  const limited = await preview();
+  assert.equal(calls.length, 36);
+  assert.equal(limited.canStart, false);
+  assert.deepEqual(limited.missingEpisodes, [17]);
+  assert.equal(limited.searchIncomplete, true);
+  assert.match(limited.reason, /未核对完/);
+
+  sourceRows.pop();
+  const exhausted = await preview();
+  assert.deepEqual(exhausted.missingEpisodes, [17]);
+  assert.equal(exhausted.searchIncomplete, false);
+  assert.doesNotMatch(exhausted.reason, /未核对完/);
+});
+
 test('已核实目录别名的直接视频可与压缩包组合补全集，并追加到原目录', async t => {
   const f = await fixture(t), otherUrl = 'https://pan.quark.cn/s/video';
   for (let i = f.entries.length - 1; i >= 0; i--) if (f.entries[i].episodeNumber === 17) f.entries.splice(i, 1);

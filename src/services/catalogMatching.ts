@@ -4,7 +4,7 @@ import type { ResourceItem } from '../types/search';
 import type { QuarkShareDetails } from './quarkStreamService';
 import { isNonVideoResource } from './resourceFiltering';
 import { compareResourceColors, matchResource, resourceEpisode } from './resourceMatching';
-import { isExactWorkTitle, workFormat } from '../../server/searchTitles.js';
+import { isExactWorkTitle, isLaterAnimeSeason, workFormat } from '../../server/searchTitles.js';
 import { matchingShareFiles } from '../../server/libraryPolicy.js';
 
 export type PlaybackWork = Pick<CatalogItem, 'title' | 'category'> & { year?: string };
@@ -59,7 +59,7 @@ export function matchesCatalogTitle(item: PlaybackWork, title: string, requireYe
 export function automaticCatalogCandidates(item: PlaybackWork, resources: ResourceItem[]) {
   const format = workFormat(item.title, item.category);
   return resources.filter(resource => /^https:\/\/pan\.quark\.cn\/s\/[a-zA-Z0-9]+(?:[/?#]|$)/.test(resource.url)
-    && (resource.workTitle ? isExactWorkTitle(item.title, resource.workTitle) && (!item.year || item.year === resource.year)
+    && (resource.workTitle ? isExactWorkTitle(item.title, resource.workTitle) && (!item.year || item.year === resource.year || isLaterAnimeSeason(item, resource))
       && (!resource.category || workFormat(item.title, resource.category) === format) : matchesCatalogTitle(item, resource.title))
     && matchResource(item.title, resource.title, format).matches
     && !matchResource(item.title, resource.title, format).conflict
@@ -70,8 +70,8 @@ export function automaticCatalogCandidates(item: PlaybackWork, resources: Resour
       || compareResourceColors(a, b));
 }
 
-export function matchedShareDetails(item: PlaybackWork, details: QuarkShareDetails, resource?: ResourceItem, allowUnspecifiedSeason = false) {
-  const files = matchingShareFiles(item, details, resource, { allowUnspecifiedSeason });
+export function matchedShareDetails(item: PlaybackWork, details: QuarkShareDetails, resource?: ResourceItem, allowUnspecifiedSeason = false, officialLatest = 0) {
+  const files = matchingShareFiles(item, details, resource, { allowUnspecifiedSeason, officialLatest });
   const entries = [...details.entries.filter(entry => entry.isDirectory), ...files];
   return { ...details, entries, videoCount: files.filter(entry => entry.isVideo).length };
 }

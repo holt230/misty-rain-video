@@ -16,6 +16,7 @@ export function useQuarkTransfer() {
   const quarkResources = ref<ResourceItem[]>([]);
   const searchError = ref('');
   const searchNotice = ref('');
+  const searchReview = ref({ hasShares: false, partial: false });
   const searchPending = ref(false);
   const searchKeyword = ref('');
   const searchCategory = ref<SearchCategory>('all');
@@ -51,7 +52,7 @@ export function useQuarkTransfer() {
     searchPhase.value = 'searching'; verificationProgress.value = ''; searchNeedsAuth.value = false;
     officialProgress.value = undefined; officialCheckedAt.value = ''; officialNotice.value = '';
     searchPending.value = true;
-    searchError.value = ''; searchNotice.value = ''; quarkResources.value = [];
+    searchError.value = ''; searchNotice.value = ''; searchReview.value = { hasShares: false, partial: false }; quarkResources.value = [];
     try {
       const format = workFormat(intent.title, category);
       const [result, official] = await Promise.all([engine.search(intent.title, category), readOfficialProgress(intent.title, format, verification.signal)]);
@@ -60,6 +61,7 @@ export function useQuarkTransfer() {
       officialCheckedAt.value = official.checkedAt;
       officialNotice.value = officialProgress.value ? '' : official.message || '官方有多个作品版本，暂未确认对应的更新进度。';
       if (result.success) {
+        searchReview.value = { hasShares: result.quarkItems.length > 0, partial: Boolean(result.partial) };
         if (!result.quarkItems.length) { searchNotice.value = `当前片源里没找到《${intent.title}》${intent.episode ? `第 ${intent.episode} 集` : ''}。`; return; }
         searchPhase.value = 'verifying';
         const checked = await verifySearchResults(result.quarkItems, { title: intent.title, category, year: currentMedia.value?.year, episode: intent.episode,
@@ -72,10 +74,6 @@ export function useQuarkTransfer() {
         quarkResources.value = checked.resources;
         searchNotice.value = checked.message || (checked.resources.length && result.partial ? '已显示核对通过的资源，部分来源暂时无法访问。' : '');
         searchError.value = checked.error || ''; searchNeedsAuth.value = Boolean(checked.needsAuth);
-        if (!checked.resources.length && result.partial && !checked.error) {
-          searchNotice.value = '';
-          searchError.value = '片源查询未完成：部分来源暂时无法访问，请稍后重试。';
-        }
       } else searchError.value = result.message || '搜索失败，请重试';
     } catch { if (sequence === searchSequence && isOpen.value) searchError.value = '搜索失败，请重试'; }
     finally { if (sequence === searchSequence) { isAnalyzing.value = false; searchPending.value = false; searchPhase.value = 'done'; } }
@@ -86,13 +84,13 @@ export function useQuarkTransfer() {
     searchSequence++; engine.cancelPending();
     verificationController?.abort(); verificationController = undefined;
     isOpen.value = false; isAnalyzing.value = false; searchPending.value = false;
-    searchError.value = ''; searchNotice.value = ''; searchKeyword.value = ''; quarkResources.value = [];
+    searchError.value = ''; searchNotice.value = ''; searchReview.value = { hasShares: false, partial: false }; searchKeyword.value = ''; quarkResources.value = [];
     searchPhase.value = 'done'; verificationProgress.value = ''; searchNeedsAuth.value = false;
     officialProgress.value = undefined; officialCheckedAt.value = ''; officialNotice.value = '';
   };
   const retrySearch = () => { if (currentMedia.value && !searchPending.value) void searchResources(searchKeyword.value || currentMedia.value.title); };
   const refreshResources = (keyword: string, category?: SearchCategory) => searchResources(keyword, category);
   if (getCurrentScope()) onScopeDispose(closeTransferModal);
-  return { isOpen, isAnalyzing, currentMedia, quarkResources, searchError, searchNotice, searchPending, searchKeyword, searchCategory, searchPhase, verificationProgress, searchNeedsAuth, officialProgress, officialCheckedAt, officialNotice,
+  return { isOpen, isAnalyzing, currentMedia, quarkResources, searchError, searchNotice, searchReview, searchPending, searchKeyword, searchCategory, searchPhase, verificationProgress, searchNeedsAuth, officialProgress, officialCheckedAt, officialNotice,
     openTransferModal, refreshResources, closeTransferModal, retrySearch };
 }
