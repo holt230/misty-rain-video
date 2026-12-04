@@ -37,7 +37,7 @@ export const isAncillaryVideoPath = value => String(value || '').split('/').some
 const cleanTitle = value => searchTitleKey(value);
 const animeReleaseMonth = /((?:19|20)\d{2})[.-](?:0?[1-9]|1[0-2])$/u;
 const isReadingTitle = value => /^(?=[\p{Script=Han}\d]{2,24}$)\p{Script=Han}+(?:[1-9]\p{Script=Han}+)?$/u.test(value);
-const releaseTags = /^(?:(?:19|20)\d{2}|[248]k|(?:360|480|576|720|1080|1440|2160)p|(?:8|10|12)bit|(?:24|25|30|48|50|60|120)(?:fps|帧率?)|hq|uhd|fhd|hdr(?:10plus|10|vivid)?|sdr|dv|dolbyvision|杜比视界|杜比全景声|atmos|ddp?(?:20|[257]1)?|dtshdma|dts(?:[257]1)?|aac|truehd|flac|ac3|eac3|h26[45]|x26[45]|hevc|avc|av1|webdl|webrip|bluray|bdrip|remux|web|正片|高清|超清|臻彩|蓝光|原盘|中字|中文字幕|国语|粤语|双语|简繁|无水印|全集|完结|更新至?\d+集?|全\d+集|\d+集全?|(?:高|低)码率?)*$/i;
+const releaseTags = /^(?:(?:19|20)\d{2}|[248]k|(?:360|480|576|720|1080|1440|2160)p|(?:8|10|12)bit|(?:24|25|30|48|50|60|120)(?:fps|帧率?)|hq|uhd|fhd|hdr(?:10plus|10|vivid)?|sdr|dv|dolbyvision|杜比视界|杜比全景声|atmos|ddp?(?:20|[257]1)?|dtshdma|dts(?:[257]1)?|aac|truehd|flac|ac3|eac3|h26[45]|x26[45]|hevc|avc|av1|webdl|webrip|bluray|bdrip|remux|web|正片|高清|超清|臻彩|蓝光|原盘|中字|中文字幕|国语|粤语|双语|简繁|无水印|全集|完结|更新至?\d+集?|全\d+集|\d+集全?|(?:每?周|星期)[一二三四五六日天](?:更新)?|(?:高|低)码率?)*$/i;
 const titleMatches = (title, value) => {
   const expected = cleanTitle(title), actual = cleanTitle(value);
   return expected.length >= 2 && actual.startsWith(expected) && releaseTags.test(actual.slice(expected.length));
@@ -56,7 +56,9 @@ const seasonValue = label => {
   return chineseNumbers[han] ?? NaN;
 };
 const seasonsIn = text => [...String(text || '').matchAll(seasonMarker)].map(match => seasonValue(match[0]));
-const qualityFolder = name => releaseTags.test(cleanTitle(name.replace(seasonMarker, '')));
+const qualityFolder = name => releaseTags.test(cleanTitle(name.replace(seasonMarker, '')))
+  // A resolution plus a short uppercase release mark remains a quality folder.
+  || /^(?:[248]K|(?:720|1080|2160)P)[ ._-]+[A-Z]{2,4}$/u.test(name.normalize('NFKC').trim());
 const episodeMarker = /(?:s\d{1,2}[ ._-]*)?(?:ep?|episode)[ ._-]*\d{1,4}|第\s*\d{1,4}\s*[集话期]/i;
 const numericName = /^(?:\d{1,4}(?![\dkp])|(?:s\d{1,2}[ ._-]*)?(?:ep?|episode)[ ._-]*\d{1,4}|第\s*\d{1,4}\s*[集话期])/i;
 const indexedTvDirectories = new Map([
@@ -64,16 +66,46 @@ const indexedTvDirectories = new Map([
 ]);
 const directoryKey = value => String(value || '').normalize('NFKC').trim().toLowerCase();
 
+// Releases may spell each character as Han, pinyin or an initial. Require the
+// complete title sequence and at least two Han characters in the directory.
+function mixedReadingMatches(title, label, alternativeReading) {
+  if (!/[a-z]/i.test(label) || (label.match(/\p{Script=Han}/gu) || []).length < 2) return false;
+  const preferred = pinyin(title, { type: 'array', toneType: 'none' });
+  const alternatives = polyphonic(title, { type: 'array', toneType: 'none' });
+  let positions = new Set([0]);
+  for (let i = 0; i < preferred.length; i++) {
+    const syllables = alternativeReading ? alternatives[i] : [preferred[i]];
+    const tokens = [...new Set(syllables.flatMap(value => [value, value[0]]))];
+    const next = new Set();
+    for (const position of positions) {
+      const char = label[position];
+      if (char && /\p{Script=Han}/u.test(char)) {
+        const readings = polyphonic(char, { type: 'array', toneType: 'none' })[0];
+        if (syllables.some(value => readings.includes(value))) next.add(position + 1);
+      }
+      for (const token of tokens) if (label.startsWith(token, position)) next.add(position + token.length);
+    }
+    positions = next;
+    if (!positions.size) return false;
+  }
+  return [...positions].some(position => releaseTags.test(label.slice(position)));
+}
+
 // Strip only a complete release suffix. A numeric update label can legitimately differ
 // between the share header and its newer directory listing.
 function readingMatches(title, directory, year, allowRomanized, seasonScoped = false, datedDirectory = false, allowAlternativeReading = false) {
   const titleKey = cleanTitle(title);
   if (!isReadingTitle(titleKey)) return false;
-  const marked = /^(?:[A-Z]\s+|【[A-Z]】)/i.test(directory);
-  const label = cleanTitle(directory.replace(/^(?:[A-Z]\s+|【[A-Z]】)\s*/i, ''));
-  const dated = years(directory).includes(year);
-  if (!marked && !dated && !datedDirectory) return false;
   const expected = pinyin(titleKey, { type: 'array', toneType: 'none' });
+  const marker = directory.match(/^(?:([A-Z])[\s._)）-]+|【([A-Z])】|([A-Z])(?=\p{Script=Han}))/iu);
+  const marked = Boolean(marker && expected[0]?.startsWith((marker[1] || marker[2] || marker[3]).toLowerCase()));
+  const label = cleanTitle((marked ? directory.slice(marker[0].length) : directory).replace(/丨/g, ''));
+  const dated = years(directory).includes(year);
+  // A leading letter may represent the first character (C元图) or a publisher
+  // marker (G古乐FHLU). Try both complete readings instead of discarding it.
+  const mixedLabels = marked ? [label, cleanTitle(directory.replace(/丨/g, ''))] : [label];
+  if (allowRomanized && mixedLabels.some(value => mixedReadingMatches(titleKey, value, allowAlternativeReading))) return true;
+  if (!marked && !dated && !datedDirectory) return false;
   if (allowRomanized && dated && label === expected.join('') + year) return true;
   const chars = [...label], length = [...titleKey].length;
   const text = chars.slice(0, length).join('');
@@ -107,7 +139,7 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
   if (laterSeason && (!Number.isInteger(officialLatest) || officialLatest <= 0 || officialLatest > 5000)) return [];
   const wanted = seasonsIn(work.title)[0] ?? seasonsIn(postedTitle)[0];
   const trusted = Boolean(postedTitle && /^\d{4}$/.test(publication.year || '') && publicationCategory === work.category
-    && ['erxiaopan', 'quark4k'].includes(publication.source));
+    && ['erxiaopan', 'quark4k', 'Quark_Movies', 'guoman4K'].includes(publication.source));
   const titles = [work.title, postedTitle, ...(trusted ? publication.workTitleAliases || [] : [])].filter(Boolean).flatMap(workTitleKeys);
   const named = text => titles.some(title => titleMatches(title, text) || titleMatches(title, text.replace(seasonMarker, '')));
   const postedReadings = work.category === 'anime'

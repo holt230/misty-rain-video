@@ -8,7 +8,7 @@ const post = (heading, link, id = 1) => `<div class="tgme_widget_message" data-p
 const page = (...posts) => `<main class="tgme_channel_history">${posts.join('')}</main>`;
 const link = id => `https://pan.quark.cn/s/${id}`;
 const empty = () => ({ total: 0, merged_by_type: { quark: [] } });
-const createService=options=>new ResourceSearchService({forumSearch:{search:async()=>empty()},publicFeedSearch:{search:async()=>empty()},...options});
+const createService=options=>new ResourceSearchService({channels:[],forumSearch:{search:async()=>empty()},publicFeedSearch:{search:async()=>empty()},...options});
 
 test('公开消息只保留标题与本条分享，最新同链接去重，EP/SxxExx/话数均识别', () => {
   const rows = parseChannelResults(page(
@@ -76,7 +76,7 @@ test('默认来源部分失败不回旧结果：有新结果标记不完整，�
   await assert.rejects(service.search('斗破苍穹'), { code: 'RESOURCE_SEARCH_UNAVAILABLE' });
 });
 
-test('默认不直连t.me，公开网页索引独立查询且直连频道需显式选择',async()=>{
+test('关闭频道时公开网页索引仍可独立查询',async()=>{
  assert.deepEqual(configuredSearchChannels(''),[]);
  assert.deepEqual(configuredSearchChannels('unknown,guoman4K,guoman4K'),['guoman4K']);
  let channels=0;
@@ -84,6 +84,40 @@ test('默认不直连t.me，公开网页索引独立查询且直连频道需显�
  const result=await service.search('斗破苍穹');
  assert.equal(channels,0);assert.equal(result.partial,false);
  assert.deepEqual(result.sources.map(source=>source.name),['erxiaopan','public_guoman4K','quark4k']);
+});
+
+test('默认并行启用两个公开频道，none 与显式空列表可关闭，旧空环境也迁移',t=>{
+ const previous=process.env.RESOURCE_SEARCH_CHANNELS;
+ t.after(()=>{if(previous===undefined)delete process.env.RESOURCE_SEARCH_CHANNELS;else process.env.RESOURCE_SEARCH_CHANNELS=previous;});
+ for(const value of [undefined,'']){
+  if(value===undefined)delete process.env.RESOURCE_SEARCH_CHANNELS;else process.env.RESOURCE_SEARCH_CHANNELS=value;
+  assert.deepEqual(configuredSearchChannels(),['Quark_Movies','guoman4K']);
+  assert.deepEqual(new ResourceSearchService().channels,['Quark_Movies','guoman4K']);
+ }
+ process.env.RESOURCE_SEARCH_CHANNELS='none';
+ assert.deepEqual(new ResourceSearchService().channels,[]);
+ process.env.RESOURCE_SEARCH_CHANNELS='guoman4K';
+ assert.deepEqual(new ResourceSearchService().channels,['guoman4K']);
+ assert.deepEqual(new ResourceSearchService({channels:[]}).channels,[]);
+});
+
+test('TG同条消息的片名年份可参与核对，站内宽泛搜索命中的其他片不进入结果',async()=>{
+ const urls=[];
+ const source=new ChannelResourceSearch({fetchImpl:async url=>{
+  urls.push(new URL(url));
+  return new Response(page(
+   post('古乐风华录（2026）4K S01E01 - E12',link('tv1'),1),
+   post('古乐风华录/琴瑟缘 (2026) 4K SDR 更新12集',link('tv2'),2),
+   post('美食令 第三季 (2025)',link('wrong'),3),
+   post('古乐风华录壁纸 (2026)',link('wallpaper'),4)
+  ).replaceAll('#国漫','#电视剧'));
+ }});
+ const result=await source.search('古乐风华录',{channel:'Quark_Movies',category:'tv'});
+ assert.equal(urls.length,1);assert.equal(urls[0].searchParams.get('q'),'古乐风华录');
+ assert.deepEqual(result.merged_by_type.quark.map(row=>row.url),[link('tv2'),link('tv1')]);
+ for(const row of result.merged_by_type.quark){assert.equal(row.work_title,'古乐风华录');assert.equal(row.year,'2026');assert.equal(row.category,'tv');assert.equal(row.latest_episode,12);}
+ const skipped=await source.search('古乐风华录',{channel:'guoman4K',category:'tv'});
+ assert.equal(skipped.skipped,true);assert.equal(urls.length,1);
 });
 
 test('显式频道失败时返回稳定来源诊断，不把密钥和原始异常传给客户端',async t=>{

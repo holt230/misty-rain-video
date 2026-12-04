@@ -81,6 +81,20 @@ test('已有19～27集时只补1～18集，选择同一较小画质并保留原�
   assert.doesNotMatch(JSON.stringify(result), /archiveFid|shareUrl|passcode/);
 });
 
+test('TG发布标题与实际混写目录共同核对后，整剧计划可使用直接视频且仍需齐集',async t=>{
+ const f=await fixture(t);
+ f.service.resourceSearch.search=async()=>({merged_by_type:{quark:[{...row,source:'Quark_Movies'}]}});
+ const entries=Array.from({length:27},(_,i)=>({fid:`v${i+1}`,name:`E${i+1}.mp4`,episodeNumber:i+1,isVideo:true,size:10,identityTag:`proof-${i+1}`}));
+ f.gateway.getShareDetails=async()=>({title:'Z折Y亮',entries});
+ const plan=await f.service.preview(input,user);
+ assert.equal(plan.canStart,true);assert.deepEqual(plan.plannedEpisodes,Array.from({length:18},(_,i)=>i+1));
+ assert.equal(plan.totalVideoBytes,180);assert.equal(plan.totalArchiveBytes,0);
+ entries.splice(0,1);
+ const missing=await f.service.preview(input,user);
+ assert.equal(missing.canStart,false);assert.deepEqual(missing.missingEpisodes,[1]);
+ assert.equal(f.calls.length,0);
+});
+
 test('来源缺一集或容量不足时只给出原因，不启动部分补集', async t => {
   const f = await fixture(t);
   for (let i = f.entries.length - 1; i >= 0; i--) if (f.entries[i].episodeNumber === 17) f.entries.splice(i, 1);

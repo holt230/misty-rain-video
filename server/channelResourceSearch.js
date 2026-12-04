@@ -1,5 +1,6 @@
 import { parse } from 'parse5';
 import { readWebResponseText } from './http.js';
+import { isExactWorkTitle, searchTitleKey } from './searchTitles.js';
 
 // These are existing public sources from the bundled engine. Query them directly
 // in the same bounded operation, without the engine's cache or background tasks.
@@ -41,8 +42,8 @@ export function parseChannelResults(html, channel, category = 'all') {
       const match = link.match(/^https:\/\/pan\.quark\.cn\/s\/([a-zA-Z0-9]+)(?:[/?#]|$)/i);
       if (!match) continue;
       const password = new URL(link).searchParams.get('pwd') || content(body).match(/(?:提取码|访问码|密码)\s*[:：]?\s*([a-zA-Z0-9]{4})/)?.[1] || '';
-      // Informal post headings are not structured work titles or authoritative
-      // premiere years. The normal title/category checks and share inspection apply.
+      // Extraction alone does not establish identity. search() checks the heading;
+      // the normal directory and file inspection still decides what can be saved.
       rows.push({ url: `https://pan.quark.cn/s/${match[1]}`, password, note: heading, category: kind,
         latest_episode: latest, datetime, source: channel, source_url: sourceUrl });
     }
@@ -58,7 +59,7 @@ export class ChannelResourceSearch {
   constructor({ fetchImpl = globalThis.fetch, timeoutMs = 5000 } = {}) { this.fetchImpl = fetchImpl; this.timeoutMs = timeoutMs; }
   async search(keyword, { channel, category = 'all', signal } = {}) {
     if (!SEARCH_CHANNELS.includes(channel)) throw failure('搜索来源配置无效');
-    if (channel === 'guoman4K' && !['all', 'anime'].includes(category)) return { total: 0, merged_by_type: { quark: [] } };
+    if (channel === 'guoman4K' && !['all', 'anime'].includes(category)) return { total: 0, merged_by_type: { quark: [] }, skipped: true };
     const controller = new AbortController();
     const cancel = () => controller.abort();
     signal?.addEventListener('abort', cancel, { once: true });
@@ -71,7 +72,17 @@ export class ChannelResourceSearch {
           const url = new URL(`https://t.me/s/${channel}`); url.searchParams.set('q', keyword);
           const response = await this.fetchImpl(url, { signal: controller.signal, redirect: 'error', headers: { Accept: 'text/html', 'User-Agent': 'MistyRainVideo/1.0' } });
           if (!response.ok) throw failure(`公开来源返回 HTTP ${response.status}`, 'RESOURCE_SEARCH_HTTP_ERROR');
-          const rows = parseChannelResults(await readWebResponseText(response, { maxBytes: 2 * 1024 * 1024, idleTimeoutMs: this.timeoutMs }), channel, category);
+          const parsed = parseChannelResults(await readWebResponseText(response, { maxBytes: 2 * 1024 * 1024, idleTimeoutMs: this.timeoutMs }), channel, category);
+          const rows = parsed.flatMap(row => {
+            const heading = row.note.normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/^(?:【[^】]+】\s*)+/u, '');
+            const label = heading.match(/^(.+?)\s*\(((?:19|20)\d{2})\)/u);
+            if (label) {
+              const title = label[1].split('/').map(value => value.trim()).find(value => isExactWorkTitle(keyword, value));
+              if (!title) return [];
+              return [{ ...row, work_title: title, year: label[2], category: row.category || (category === 'all' ? undefined : category) }];
+            }
+            return searchTitleKey(heading).startsWith(searchTitleKey(keyword)) ? [row] : [];
+          });
           return { total: rows.length, merged_by_type: { quark: rows } };
         })()
       ]);
