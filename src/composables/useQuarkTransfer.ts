@@ -5,7 +5,7 @@ import { SilentSearchEngine } from '../services/silentSearchEngine';
 import { QuarkStreamService } from '../services/quarkStreamService';
 import { verifySearchResults } from '../services/verifySearchResults';
 import { searchIntent } from '../services/searchIntent';
-import { isExactWorkTitle, workFormat } from '../../server/searchTitles.js';
+import { confirmedAnimeLatest, isExactWorkTitle, workFormat } from '../../server/searchTitles.js';
 import { chooseOfficialProgress, readOfficialProgress } from '../services/officialProgress';
 
 export function useQuarkTransfer() {
@@ -65,6 +65,7 @@ export function useQuarkTransfer() {
         if (!result.quarkItems.length) { searchNotice.value = `当前片源里没找到《${intent.title}》${intent.episode ? `第 ${intent.episode} 集` : ''}。`; return; }
         searchPhase.value = 'verifying';
         const checked = await verifySearchResults(result.quarkItems, { title: intent.title, category, year: currentMedia.value?.year, episode: intent.episode,
+          officialYear: confirmedAnimeLatest(official.works, officialProgress.value) ? officialProgress.value?.year : undefined,
           officialLatest: officialProgress.value?.latestEpisode,
           signal: verification.signal,
           inspect: (resource, signal) => QuarkStreamService.getShareDetails(resource.url, resource.password || '', signal),

@@ -1,9 +1,10 @@
 const OLD_SHIPPED_URLS = ['http://127.0.0.1:8888/api/search', 'https://so.252035.xyz/api/search'];
-const DEFAULT_CHANNELS = 'Quark_Movies,guoman4K';
+export const SEARCH_CHANNELS = ['Quark_Movies', 'guoman4K', 'leoziyuan'];
+const DEFAULT_CHANNELS = SEARCH_CHANNELS.join(',');
 
 /** Set RESOURCE_SEARCH_CHANNELS=none when the deployment cannot reach Telegram. */
 export function configuredSearchChannels(value = process.env.RESOURCE_SEARCH_CHANNELS || DEFAULT_CHANNELS) {
-  return [...new Set(String(value || '').split(',').map(item => item.trim()).filter(item => ['Quark_Movies', 'guoman4K'].includes(item)))];
+  return [...new Set(String(value || '').split(',').map(item => item.trim()).filter(item => SEARCH_CHANNELS.includes(item)))];
 }
 
 /** undefined selects the fixed parallel sources; [] is an invalid explicit configuration. */

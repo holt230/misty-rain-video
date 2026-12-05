@@ -32,6 +32,25 @@ export function sameWorkEdition(left, right) {
   return Boolean(a[0] && a.some(key => b.includes(key)));
 }
 
+// This channel also publishes multi-year serial collections. The year in its
+// heading alone cannot date the series. This predicate only admits inspection.
+export function isSerialArchivePost(work, row) {
+  const posted = row.work_title || row.workTitle || '';
+  return row.source === 'leoziyuan' && work.category === 'anime' && row.category === 'anime'
+    && /^(?:19|20)\d{2}$/.test(work.year || '') && row.year > work.year
+    && /^(?:19|20)\d{2}$/.test(row.year || '') && !seasonQuery(work.title) && !seasonQuery(posted)
+    && !isTheatricalTitle(work.title) && sameWorkEdition(work.title, posted)
+    && Number.isInteger(row.latest_episode ?? row.latestEpisode) && (row.latest_episode ?? row.latestEpisode) > 1;
+}
+
+export function confirmedAnimeLatest(works, work) {
+  if (!work?.year || work.category !== 'anime') return 0;
+  const series = works.filter(w => w.category === 'anime' && sameWorkEdition(w.title, work.title));
+  if (!series.length || series.some(w => w.year !== work.year || !Number.isInteger(w.latestEpisode) || w.latestEpisode < 1 || w.latestEpisode > 5000)
+    || hasConflictingOfficialEditions(series)) return 0;
+  return Math.max(...series.map(w => w.latestEpisode));
+}
+
 // A numbered season may carry its own release year in a series-level anime search.
 // This admits a publication for inspection; its actual files still need edition evidence.
 export function isLaterAnimeSeason(work, publication) {

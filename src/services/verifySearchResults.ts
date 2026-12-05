@@ -5,7 +5,7 @@ import { matchedShareDetails, fileSelection } from './catalogMatching';
 import { episodeRangeLabel, resourceCompleteness } from './resourceCompleteness';
 import { matchResource, resourceEpisode } from './resourceMatching';
 import { fileSourceColor, leastCompatibleColor, sourceColorRank } from '../../server/sourceColor.js';
-import { workFormat } from '../../server/searchTitles.js';
+import { isSerialArchivePost, workFormat } from '../../server/searchTitles.js';
 
 interface Options {
   title: string;
@@ -13,6 +13,7 @@ interface Options {
   year?: string;
   episode?: number;
   officialLatest?: number;
+  officialYear?: string;
   signal: AbortSignal;
   inspect: (resource: ResourceItem, signal: AbortSignal) => Promise<QuarkShareDetails>;
   progress: (message: string) => void;
@@ -53,7 +54,13 @@ export async function verifySearchResults(resources: ResourceItem[], options: Op
           ? resource.category || matchResource(options.title, resource.title).inferred : options.category;
         if (!category) { reasons.push('无法确认作品类型。'); return; }
         const format = workFormat(options.title, category);
-        const details = matchedShareDetails({ title: options.title, category, year: options.year || resource.year }, raw, resource, true, options.officialLatest);
+        const edition = { title: options.title, category, year: options.year || options.officialYear };
+        const serialArchive = isSerialArchivePost(edition, resource);
+        if (resource.source === 'leoziyuan' && (!options.officialYear || options.officialYear !== edition.year)) {
+          reasons.push('无法确认分享中的片名或版本。'); return;
+        }
+        const workYear = resource.source === 'leoziyuan' ? edition.year : options.year || resource.year;
+        const details = matchedShareDetails({ ...edition, year: workYear }, raw, resource, true, options.officialLatest);
         const folders = new Map(details.entries.filter(entry => entry.isDirectory).map(entry => [entry.fid, entry.name]));
         const color = (file: QuarkShareDetails['entries'][number]) => fileSourceColor(file, folders, resource.title);
         const compareFiles = (a: QuarkShareDetails['entries'][number], b: QuarkShareDetails['entries'][number]) =>
@@ -72,12 +79,14 @@ export async function verifySearchResults(resources: ResourceItem[], options: Op
           const missingNotice = missingEpisodes.length ? `${episodeRangeLabel(missingEpisodes)}暂未找到。` : '';
           // A batch can use other folders. Describe the share's formats conservatively until the plan selects files.
           const colorFormat = category === 'tv' && !options.episode ? leastCompatibleColor(requestedArchive.map(color)) : color(file);
-          accepted.push({ ...resource, category, colorFormat, batchEligible: category === 'tv' && !options.episode, archivePreparation: { archiveFid: file.fid, fileCheck: file.identityTag, episode: archiveEpisode, fileName: file.name, bytes: file.size,
-            availableEpisodes, missingEpisodes, summary: `已找到${episodeRangeLabel(availableEpisodes)}的资源`,
+          const year = serialArchive ? edition.year : resource.year;
+          accepted.push({ ...resource, year, category, colorFormat, batchEligible: category === 'tv' && !options.episode, archivePreparation: { archiveFid: file.fid, fileCheck: file.identityTag, episode: archiveEpisode, fileName: file.name, bytes: file.size,
+            availableEpisodes, missingEpisodes, summary: serialArchive ? `第 ${archiveEpisode} 集 · 待解压` : `已找到${episodeRangeLabel(availableEpisodes)}的资源`,
             batchEligible: category === 'tv' && !options.episode,
             requiredMembership: '夸克SVIP', notice: category === 'tv' && !options.episode
               ? `${missingNotice}可以检查并补齐缺少的剧集。`
-              : `${missingNotice}保存时会确认视频是否可播放，并占用网盘空间。` } });
+              : serialArchive ? '保存时需要夸克 SVIP 解压，核对包内正片后加入片库。'
+                : `${missingNotice}保存时会确认视频是否可播放，并占用网盘空间。` } });
         }
         if (!details.videoCount) {
           if (options.episode && archives.length && !chosenArchives.length) reasons.push(`分享中没有第 ${options.episode} 集。`);

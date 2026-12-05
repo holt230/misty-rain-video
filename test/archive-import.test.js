@@ -137,3 +137,44 @@ test('解压后同集错片不会挡住有明确作品名的正片，但两个�
   assert.equal(selectArchiveEpisode([wrong, good], input, publication).fid, good.fid);
   assert.throws(() => selectArchiveEpisode([good, { ...good, fid: 'duplicate' }], input, publication), { code: 'ARCHIVE_EPISODE_UNCONFIRMED' });
 });
+
+test('跨年连载归档解压后只接受官方当集的唯一正片', () => {
+ const request={title:'完美世界',category:'anime',year:'2021',episode:288};
+ const row={work_title:request.title,category:'anime',year:'2025',latest_episode:288,source:'leoziyuan'};
+ const video={...episode,fileName:'288 4K.mkv',episodeNumber:288,sourcePath:'/288'};
+ const select=(files,archive='288.zip',latest=288)=>selectArchiveEpisode(files,request,row,archive,{officialLatest:latest});
+ assert.equal(select([video]),video);
+ for(const fn of [()=>select([video],'282-288.zip'),()=>select([video],'288.zip',287),()=>select([{...video,episodeNumber:287}]),()=>select([{...video,fileName:'288 预告.mp4'}]),()=>select([video,{...video,fid:'other'}])])assert.throws(fn);
+});
+
+test('跨年连载保存前重读发布、官方版本和实际目录，校验通过后才写片库', async t => {
+ const dir = await fs.mkdtemp('/tmp/misty-packed-series-');
+ t.after(() => fs.rm(dir,{recursive:true,force:true}));
+ const user = {username:'viewer'}, root = 'W 綄 Meii. 丗 堺';
+ const request = {title:'完美世界',year:'2021',category:'anime',episode:288,shareUrl:'https://pan.quark.cn/s/series',archiveFid:'selected'};
+ const post = {url:request.shareUrl,work_title:request.title,year:'2025',category:'anime',latest_episode:288,source:'leoziyuan'};
+ const entries = [['001-100.zip',1],['101-287.zip',101],['288.zip',288]].map(([name,n])=>({fid:n===288?'selected':String(n),name,episodeNumber:n,isArchive:true,size:100}));
+ const works = [{title:request.title,year:'2021',category:'anime',platform:'腾讯视频',latestEpisode:289}];
+ let preparations=0, written;
+ const service=new ArchiveImportService(dir,{
+  resourceSearch:{search:async()=>({merged_by_type:{quark:[post]}})},
+  officialProgress:{lookup:async()=>({works})},
+  gateway:{
+   getShareDetails:async()=>({title:root,entries}),
+   prepareArchiveImport:async input=>{assert.equal(input.archiveFid,'selected');preparations++;return {state:{}};},
+   finalizeArchiveImport:async(prepared,input,row,user,options)=>{
+    const f={fid:'video',fileName:'288 4K.mkv',episodeNumber:288,sourcePath:'/288'};
+    assert.equal(selectArchiveEpisode([f],input,row,'288.zip',options),f);
+    return {item:{title:input.title,year:input.year,quarkFid:'saved'},state:{}};
+   },
+   cleanupArchiveStage:async()=>{}
+  },userContext:()=>({mediaRepository:{save:item=>{written=item;}}})
+ });
+ const run=async()=>{const j=await service.start(request,user);await service.active.get(j.id);return service.get(j.id,user);};
+ works.push({...works[0],year:'2025'});
+ assert.equal((await run()).status,'failed');assert.equal(preparations,0);
+ works.pop();const range=entries.shift();
+ assert.equal((await run()).status,'failed');assert.equal(preparations,0);
+ entries.unshift(range);
+ assert.equal((await run()).status,'success');assert.equal(preparations,1);assert.equal(written.year,'2021');
+});
