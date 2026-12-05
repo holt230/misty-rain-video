@@ -59,8 +59,8 @@ function mergeResults(lists) {
 
 /** A search returns only this operation's results; no stored results or fallback queries. */
 export class ResourceSearchService {
-  constructor({ fetchImpl = globalThis.fetch, urls = configuredSearchUrls(), channels = configuredSearchChannels(), source = configuredSource(), timeoutMs = configuredTimeout(), maxConcurrent = 4, catalogSearch, channelSearch, publicFeedSearch, forumSearch } = {}) {
-    this.fetchImpl = fetchImpl;
+  constructor({ fetchImpl, urls = configuredSearchUrls(), channels = configuredSearchChannels(), source = configuredSource(), timeoutMs = configuredTimeout(), maxConcurrent = 4, catalogSearch, channelSearch, publicFeedSearch, forumSearch } = {}) {
+    this.fetchImpl = fetchImpl ?? globalThis.fetch;
     this.urls = [...new Set(urls || [])];
     this.useCatalog = urls === undefined;
     this.source = source;

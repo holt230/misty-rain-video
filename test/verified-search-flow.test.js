@@ -36,6 +36,28 @@ test('真实混写目录按完整片名核对，TG与网页索引均保留1至12
  }
 });
 
+test('电视剧混写只容许一处已知拼写变化，且必须由完整片名和至少三个原字印证', async () => {
+ const check = async (title, root, extra = {}) => {
+  const row = { ...resource, title, workTitle: title, category: 'tv', year: '2026', source: 'Quark_Movies', ...extra };
+  const result = await verifySearchResults([row], options({
+   title, category: 'tv', year: '2026', officialLatest: 2,
+   inspect: async () => ({ title: root, videoCount: 2, entries: [file(1), file(2)] })
+  }));
+  return result.resources[0]?.verification?.requiredEpisodes || [];
+ };
+ assert.deepEqual(await check('多喜一家人', 'D多X一JIAJIA人 (2026)'), [1, 2]);
+ assert.deepEqual(await check('此刻的生活', 'C此刻的SHENGHO'), [1, 2]);
+ assert.deepEqual(await check('风中的烟火', '风中的YANHO'), [1, 2]);
+ for (const root of ['C此刻的SHENGHE', 'C此刻的SHENGSHENGHO', 'C此克的SHENGHO',
+  'C此刻的SHENGHO 外传', 'C此刻的SHENGHO 第二季', 'CIKEDE', 'C此刻的SHENGHO (2025)']) {
+  assert.deepEqual(await check('此刻的生活', root), [], root);
+ }
+ assert.deepEqual(await check('此刻的生活', 'C此刻的SHENGHO', { source: 'unknown' }), []);
+ assert.deepEqual(await check('此刻的生活', 'C此刻的SHENGHO', { year: '2025' }), []);
+ assert.deepEqual(await check('此刻的生活', 'C此刻的SHENGHO', { workTitle: '别的生活' }), []);
+ assert.deepEqual(await check('多喜一家人', 'YIJIAREN-5'), []);
+});
+
 test('沧元图真实更新目录：首字母替字和周五标注可核对106集，不把更新日当片名',async()=>{
  const row={...resource,title:'沧元图',workTitle:'沧元图',workTitleAliases:['The Demon Hunter'],year:'2023',source:'erxiaopan'};
  const check=(root,quality='4K XIN')=>verifySearchResults([row],options({title:'沧元图',category:'anime',year:'2023',episode:106,

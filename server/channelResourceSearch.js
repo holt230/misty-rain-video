@@ -1,5 +1,6 @@
 import { parse } from 'parse5';
 import { readWebResponseText } from './http.js';
+import { fetchChannelPage } from './channelHttp.js';
 import { isExactWorkTitle, searchTitleKey } from './searchTitles.js';
 
 // These are existing public sources from the bundled engine. Query them directly
@@ -56,7 +57,7 @@ export function parseChannelResults(html, channel, category = 'all') {
 }
 
 export class ChannelResourceSearch {
-  constructor({ fetchImpl = globalThis.fetch, timeoutMs = 5000 } = {}) { this.fetchImpl = fetchImpl; this.timeoutMs = timeoutMs; }
+  constructor({ fetchImpl = fetchChannelPage, timeoutMs = 5000 } = {}) { this.fetchImpl = fetchImpl; this.timeoutMs = timeoutMs; }
   async search(keyword, { channel, category = 'all', signal } = {}) {
     if (!SEARCH_CHANNELS.includes(channel)) throw failure('搜索来源配置无效');
     if (channel === 'guoman4K' && !['all', 'anime'].includes(category)) return { total: 0, merged_by_type: { quark: [] }, skipped: true };
