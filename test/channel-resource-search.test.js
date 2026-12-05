@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import https from 'node:https';
+import { getDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import { ChannelResourceSearch, parseChannelResults } from '../server/channelResourceSearch.js';
 import { ResourceSearchService } from '../server/resourceSearch.js';
 import { configuredSearchChannels } from '../server/searchConfig.js';
@@ -9,6 +11,20 @@ const page = (...posts) => `<main class="tgme_channel_history">${posts.join('')}
 const link = id => `https://pan.quark.cn/s/${id}`;
 const empty = () => ({ total: 0, merged_by_type: { quark: [] } });
 const createService=options=>new ResourceSearchService({channels:[],forumSearch:{search:async()=>empty()},publicFeedSearch:{search:async()=>empty()},...options});
+
+test('默认服务给频道的 TCP 连接留足时间，保留进程的网络默认值', async t => {
+  const globalTimeout = getDefaultAutoSelectFamilyAttemptTimeout();
+  const attempts = [];
+  t.mock.method(https.globalAgent, 'createConnection', (options, callback) => {
+    attempts.push([options.hostname || options.host, options.autoSelectFamily, options.autoSelectFamilyAttemptTimeout]);
+    queueMicrotask(() => callback(new Error('test connection closed')));
+  });
+  const service = new ResourceSearchService();
+  await assert.rejects(service.channelSearch.search('多喜一家人', { channel: 'Quark_Movies', category: 'tv' }), { code: 'RESOURCE_SEARCH_NETWORK_ERROR' });
+  await assert.rejects(service.publicFeedSearch.search('沧元图', { category: 'anime' }), { code: 'RESOURCE_SEARCH_NETWORK_ERROR' });
+  assert.deepEqual(attempts, [['t.me', true, 1500], ['tg.i-c-a.su', true, 1500]]);
+  assert.equal(getDefaultAutoSelectFamilyAttemptTimeout(), globalTimeout);
+});
 
 test('公开消息只保留标题与本条分享，最新同链接去重，EP/SxxExx/话数均识别', () => {
   const rows = parseChannelResults(page(

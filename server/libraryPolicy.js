@@ -69,26 +69,39 @@ const directoryKey = value => String(value || '').normalize('NFKC').trim().toLow
 // Releases may spell each character as Han, pinyin or an initial. Require the
 // complete title sequence and at least two Han characters in the directory.
 function mixedReadingMatches(title, label, alternativeReading) {
-  if (!/[a-z]/i.test(label) || (label.match(/\p{Script=Han}/gu) || []).length < 2) return false;
-  const preferred = pinyin(title, { type: 'array', toneType: 'none' });
-  const alternatives = polyphonic(title, { type: 'array', toneType: 'none' });
-  let positions = new Set([0]);
-  for (let i = 0; i < preferred.length; i++) {
-    const syllables = alternativeReading ? alternatives[i] : [preferred[i]];
-    const tokens = [...new Set(syllables.flatMap(value => [value, value[0]]))];
-    const next = new Set();
-    for (const position of positions) {
-      const char = label[position];
-      if (char && /\p{Script=Han}/u.test(char)) {
-        const readings = polyphonic(char, { type: 'array', toneType: 'none' })[0];
-        if (syllables.some(value => readings.includes(value))) next.add(position + 1);
+  const hanCount = text => (text.match(/\p{Script=Han}/gu) || []).length;
+  if (!/[a-z]/i.test(label) || hanCount(label) < 2) return false;
+  const options = { type: 'array', toneType: 'none' };
+  const readings = alternativeReading ? polyphonic(title, options) : pinyin(title, options).map(value => [value]);
+  const spellings = readings.map(list => [...new Set(list.flatMap(value => [value, value[0]]))]);
+  function matches(variantAt = -1, variants = []) {
+    let positions = new Set([0]);
+    for (let i = 0; i < readings.length; i++) {
+      const next = new Set();
+      const tokens = i === variantAt ? variants : spellings[i];
+      for (const pos of positions) {
+        const char = label[pos];
+        if (i !== variantAt && char && /\p{Script=Han}/u.test(char)) {
+          if (char === title[i] || (variantAt < 0 && polyphonic(char, options)[0].some(value => readings[i].includes(value)))) next.add(pos + 1);
+        }
+        for (const token of tokens) if (label.startsWith(token, pos)) next.add(pos + token.length);
       }
-      for (const token of tokens) if (label.startsWith(token, position)) next.add(position + token.length);
+      if (!next.size) return false;
+      positions = next;
     }
-    positions = next;
-    if (!positions.size) return false;
+    return [...positions].some(pos => releaseTags.test(label.slice(pos)) && (variantAt < 0 || hanCount(label.slice(0, pos)) >= 3));
   }
-  return [...positions].some(position => releaseTags.test(label.slice(position)));
+  if (matches()) return true;
+  // Verified TV publications sometimes repeat a complete syllable (JIAJIA) or
+  // write "ho" for "huo". Permit one such spelling with three literal Han
+  // characters in the matched title; abbreviations and homophones alone fail.
+  if (!alternativeReading || hanCount(label) < 3) return false;
+  return readings.some((list, i) => {
+    const variants = list.filter(s => s.length >= 2).flatMap(s => [
+      s + s, ...(s.endsWith('uo') && s.length > 2 ? [s.slice(0, -2) + 'o'] : [])
+    ]).filter(token => label.includes(token));
+    return variants.length > 0 && matches(i, variants);
+  });
 }
 
 // Strip only a complete release suffix. A numeric update label can legitimately differ

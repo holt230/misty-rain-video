@@ -1,4 +1,5 @@
 import { readWebResponseText } from './http.js';
+import { fetchChannelPage } from './channelHttp.js';
 import { parseChannelResults } from './channelResourceSearch.js';
 import { isExactWorkTitle } from './searchTitles.js';
 
@@ -31,7 +32,7 @@ export function parsePublicFeed(payload) {
 }
 
 export class PublicFeedResourceSearch {
-  constructor({ fetchImpl = globalThis.fetch, timeoutMs = 8000 } = {}) { this.fetchImpl = fetchImpl; this.timeoutMs = timeoutMs; }
+  constructor({ fetchImpl = fetchChannelPage, timeoutMs = 8000 } = {}) { this.fetchImpl = fetchImpl; this.timeoutMs = timeoutMs; }
   async search(keyword, { category = 'all', signal } = {}) {
     if (!['anime', 'all'].includes(category)) return { total: 0, merged_by_type: { quark: [] }, skipped: true };
     const controller = new AbortController();
