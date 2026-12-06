@@ -102,13 +102,13 @@ test('关闭频道时公开网页索引仍可独立查询',async()=>{
  assert.deepEqual(result.sources.map(source=>source.name),['erxiaopan','public_guoman4K','quark4k']);
 });
 
-test('默认并行启用两个公开频道，none 与显式空列表可关闭，旧空环境也迁移',t=>{
+test('默认频道列表随空配置更新，none 与显式空列表可关闭',t=>{
  const previous=process.env.RESOURCE_SEARCH_CHANNELS;
  t.after(()=>{if(previous===undefined)delete process.env.RESOURCE_SEARCH_CHANNELS;else process.env.RESOURCE_SEARCH_CHANNELS=previous;});
  for(const value of [undefined,'']){
   if(value===undefined)delete process.env.RESOURCE_SEARCH_CHANNELS;else process.env.RESOURCE_SEARCH_CHANNELS=value;
-  assert.deepEqual(configuredSearchChannels(),['Quark_Movies','guoman4K']);
-  assert.deepEqual(new ResourceSearchService().channels,['Quark_Movies','guoman4K']);
+  assert.deepEqual(configuredSearchChannels(),['Quark_Movies','guoman4K','leoziyuan']);
+  assert.deepEqual(new ResourceSearchService().channels,['Quark_Movies','guoman4K','leoziyuan']);
  }
  process.env.RESOURCE_SEARCH_CHANNELS='none';
  assert.deepEqual(new ResourceSearchService().channels,[]);
@@ -142,4 +142,15 @@ test('显式频道失败时返回稳定来源诊断，不把密钥和原始异�
  const result=await service.search('斗破苍穹');assert.equal(result.partial,true);
  assert.deepEqual(result.sources.map(({name,status,code})=>({name,status,code})),[{name:'erxiaopan',status:'success',code:undefined},{name:'public_guoman4K',status:'success',code:undefined},{name:'quark4k',status:'success',code:undefined},{name:'guoman4K',status:'failed',code:'RESOURCE_SEARCH_UNAVAILABLE'}]);
  assert.doesNotMatch(JSON.stringify(result),/private|proxy.invalid/);
+});
+
+test('新增动漫频道拒绝多剧分享合集和无动漫分类的帖子', async () => {
+ const source=new ChannelResourceSearch({fetchImpl:async()=>new Response(page(
+  post('名称：完美世界 (2025) 4K 更288集，国漫',link('serial'),1),
+  post('完美世界 (2025) 国漫',link('mixed'),2).replace('简介：','<a href="'+link('other')+'">其他作品</a>简介：'),
+  post('完美世界 (2025) 4K',link('film'),3).replace('#国漫','#电影')
+ ))});
+ const x=await source.search('完美世界',{channel:'leoziyuan',category:'anime'});
+ assert.deepEqual(x.merged_by_type.quark.map(r=>[r.url,r.work_title,r.year,r.latest_episode]),[[link('serial'),'完美世界','2025',288]]);
+ assert.equal((await source.search('冒牌王妃',{channel:'leoziyuan',category:'tv'})).skipped,true);
 });

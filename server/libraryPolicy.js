@@ -1,6 +1,6 @@
 // Pure identity rules shared by storage and background source maintenance.
 import { pinyin, polyphonic } from 'pinyin-pro';
-import { isExactWorkTitle, isLaterAnimeSeason, isTheatricalTitle, searchTitleKey, seasonQuery, workFormat, workTitleKeys } from './searchTitles.js';
+import { isExactWorkTitle, isLaterAnimeSeason, isSerialArchivePost, isTheatricalTitle, searchTitleKey, seasonQuery, workFormat, workTitleKeys } from './searchTitles.js';
 
 const chineseNumbers = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
 export const seasonNumber = value => {
@@ -138,9 +138,57 @@ function readingMatches(title, directory, year, allowRomanized, seasonScoped = f
   return readings[i].some(value => value.replace(/ng$/, 'n') === expected[i].replace(/ng$/, 'n'));
 }
 
+// An independently dated series and a channel's release can have different
+// years. Inspect the complete numbered collection before offering its last
+// single-episode archive. A range label never supplies any playable episodes.
+function verifiedSerialArchive(work, details, publication, officialLatest) {
+  const last = publication.latest_episode ?? publication.latestEpisode;
+  if (!/^(?:19|20)\d{2}$/.test(work.year || '') || publication.year < work.year
+    || !Number.isInteger(officialLatest) || officialLatest > 5000 || last > officialLatest) return [];
+  const root = String(details.title || '').normalize('NFKC').trim();
+  if (seasonsIn(root).length || years(root).some(y => y !== work.year && y !== publication.year)) return [];
+  if (!titleMatches(work.title, root)) {
+    const marked = root.match(/^([a-z])\s+(.+)$/iu);
+    const title = cleanTitle(work.title);
+    if (!marked || !isReadingTitle(title) || !pinyin(title[0], { toneType: 'none' }).startsWith(marked[1].toLowerCase())) return [];
+    const label = cleanTitle(marked[2]);
+    if ((label.match(/\p{Script=Han}/gu) || []).length < 3) return [];
+    // One repeated final vowel in a romanized syllable, e.g. Meii. Keep every
+    // syllable in order and require the rest of the root to match the work.
+    const repeat = [...label.matchAll(/([aeiou])\1(?=\p{Script=Han}|$)/gu)];
+    const normalized = repeat.length === 1 ? label.slice(0, repeat[0].index) + label.slice(repeat[0].index + 1) : label;
+    if (!mixedReadingMatches(title, normalized, false)) return [];
+  }
+  const folders = new Map(details.entries.filter(e => e.isDirectory).map(e => [e.fid, e.name]));
+  const ranges = [], standalone = [];
+  for (const e of details.entries) {
+    if (!e.isArchive || e.isVideo || !(e.size > 0)) continue;
+    const number = e.name.match(/^(\d{1,4})(?:\s*[-~至]\s*(\d{1,4}))?\.(?:zip|rar|7z)$/i);
+    if (!number) continue;
+    const lo = Number(number[1]), hi = Number(number[2] || number[1]);
+    if (lo < 1 || hi < lo || hi > last) continue;
+    const parents = e.pathNames || (e.ancestorFids || []).map(fid => folders.get(fid));
+    if (!parents.every(name => {
+      if (name === root) return true;
+      const group = name?.match(/^(\d{1,4})\s*[-~至]\s*(\d{1,4})$/);
+      return group && +group[1] <= lo && hi <= +group[2];
+    })) continue;
+    if (number[2] && hi > lo && hi < last) ranges.push([lo, hi]);
+    else if (!number[2] && lo === last && e.episodeNumber === last) standalone.push(e);
+  }
+  let covered = 0, groups = 0;
+  for (const [lo, hi] of ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1])) {
+    if (hi <= covered) continue;
+    if (lo !== covered + 1) return [];
+    covered = hi; groups++;
+  }
+  return groups >= 2 && covered === last - 1 ? standalone : [];
+}
+
 /** A share identifies the edition; only the returned files can contribute episodes or be selected. */
 export function matchingShareFiles(work, details, publication = {}, { allowUnspecifiedSeason = false, officialLatest = 0 } = {}) {
   work = { ...work, category: workFormat(work.title, work.category) };
+  if (isSerialArchivePost(work, publication)) return verifiedSerialArchive(work, details, publication, officialLatest);
   const theatrical = work.category === 'movie' && isTheatricalTitle(work.title);
   const publicationCategory = workFormat(work.title, publication.category);
   const postedTitle = publication.workTitle || publication.work_title || '';

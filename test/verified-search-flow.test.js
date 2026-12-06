@@ -481,3 +481,15 @@ test('电影短名只凭大小和时长不能确认；同目录唯一视频、�
   for (const entries of [[video], [video, text, { ...text, fid: 'conflict', name: '其他电影.srt' }], [video, { ...text, parentFid: 'elsewhere' }], [{ ...video, name: '其他作品.mkv' }, text],
     [{ ...video, duration: 4700 }, text], [{ ...video, sidecarTag: undefined }, text]]) assert.equal((await check(entries)).resources.length, 0);
 });
+
+test('合订包仅提交核对到的最新单集档案', async () => {
+ const title='完美世界', root='W 綄 Meii. 丗 堺';
+ const row={...resource,source:'leoziyuan',workTitle:title,title,year:'2025',latestEpisode:288};
+ const pack=(name,n,pathNames=[root])=>({fid:name,name,episodeNumber:n,pathNames,isArchive:true,archiveFormat:'zip',size:100});
+ const entries=[pack('001-100.zip',1,[root,'001-100']),pack('101-287.zip',101),pack('288.zip',288),pack('0288.zip',288,[root,'外传'])];
+ const check=(files=entries,extra={},post=row,dir=root)=>verifySearchResults([post],options({title,year:'2021',officialYear:'2021',officialLatest:288,inspect:async()=>({title:dir,entries:files,videoCount:0}),...extra}));
+ const [hit]=(await check()).resources;
+ assert.equal(hit.year,'2021');assert.deepEqual(hit.archivePreparation.availableEpisodes,[288]);assert.equal(hit.archivePreparation.fileName,'288.zip');assert.equal(hit.verification,undefined);
+ assert.deepEqual((await check(entries,{officialLatest:289})).resources[0].archivePreparation.availableEpisodes,[288]);
+ for(const bad of [await check(entries.slice(1)),await check(entries.slice(0,2)),await check([pack('001-100.zip',1,[root,'剧场版']),...entries.slice(1)]), await check(entries,{officialYear:'2020'}),await check(entries,{officialLatest:287}),await check(entries,{episode:200}),await check(entries,{}, {...row,source:'unknown'}),await check(entries,{}, {...row,workTitle:'其他作品'}),await check(entries,{},row,'W 完美 剧场版')])assert.deepEqual(bad.resources,[]);
+});

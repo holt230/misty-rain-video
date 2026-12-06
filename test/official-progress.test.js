@@ -89,3 +89,12 @@ test('播放页按腾讯已确认正片编号读取副标题，预告及错误�
  assert.deepEqual(confirmedEpisodeTitles({works:[...enriched.works,different]},enriched.works[0],title),{1:'家里来了新消息'});
  assert.deepEqual(confirmedEpisodeTitles(enriched,enriched.works[0],title+' 第二季'),{});
 });
+
+test('跨年连载合订发布需要唯一的官方版本且不能超过已播进度', () => {
+ const original={id:'a',title:'完美世界',category:'anime',year:'2021',platform:'腾讯视频',latestEpisode:289};
+ const row={title:'完美世界 (2025) 更288集',workTitle:'完美世界',category:'anime',year:'2025',latestEpisode:288,source:'leoziyuan'};
+ const check=(works,post=row)=>chooseOfficialProgress({works},original.title,'anime',[post],'2021');
+ assert.equal(check([original]),original);
+ assert.equal(check([original,{...original,id:'b',year:'2023'}]),undefined);
+ assert.equal(check([original],{...row,latestEpisode:290}),undefined);
+});

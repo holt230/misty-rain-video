@@ -156,6 +156,14 @@ test('官方进度和实际片源分开显示，不把只找到219集说成已�
  }finally{view.app.unmount();}
 });
 
+test('未找到网盘正片时明确提供已确认的同名官方剧集入口',async()=>{
+ const work={title:'冒牌王妃',category:'tv',platform:'芒果TV',latestEpisode:6,sourceUrl:'https://www.mgtv.com/b/920395/24843882.html'};
+ const view=mount({searchKeyword:work.title,searchCategory:'tv',media:{id:'qa',title:work.title,category:'tv'},officialProgress:work,quarkResources:[]});
+ try{await nextTick();const link=document.querySelector('.empty-notice .official-watch');assert.equal(link.href,work.sourceUrl);assert.match(link.textContent,/芒果TV看第 6 集/);assert.equal(document.querySelector('.official-progress-top a'),null);
+ view.state.officialProgress={...work,title:'另一部剧'};await nextTick();assert.equal(document.querySelector('.official-watch'),null);
+ }finally{view.app.unmount();}
+});
+
 test('线上部分来源失败且无可用分享时保留官方进度，提供重试但不允许虚假入库',async()=>{
  let retried=0;
  const view=mount({searchError:'片源查询未完成：部分来源无法访问。',officialProgress:{title:'斗破苍穹年番',platform:'腾讯视频',latestEpisode:219,completed:true,sourceUrl:'https://v.qq.com/x/cover/test/latest.html'}},{onRetrySearch:()=>retried++});

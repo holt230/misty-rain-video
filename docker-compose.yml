@@ -30,7 +30,7 @@ services:
       RESOURCE_SEARCH_SOURCE: all
       RESOURCE_SEARCH_TIMEOUT_MS: ${RESOURCE_SEARCH_TIMEOUT_MS:-8000}
       RESOURCE_SEARCH_URLS: ${RESOURCE_SEARCH_URLS:-}
-      RESOURCE_SEARCH_CHANNELS: ${RESOURCE_SEARCH_CHANNELS:-Quark_Movies,guoman4K}
+      RESOURCE_SEARCH_CHANNELS: ${RESOURCE_SEARCH_CHANNELS:-Quark_Movies,guoman4K,leoziyuan}
     volumes:
       - misty-rain-data:/app/data
     read_only: true

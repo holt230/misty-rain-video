@@ -1,4 +1,4 @@
-import { isExactWorkTitle, isLaterAnimeSeason } from './searchTitles.js';
+import { isExactWorkTitle, isLaterAnimeSeason, isSerialArchivePost } from './searchTitles.js';
 import { matchingShareFiles } from './libraryPolicy.js';
 const supported = new Set(['zip', 'rar', '7z']);
 export const archiveFormat = name => String(name || '').match(/\.(zip|rar|7z|iso)$/i)?.[1].toLowerCase() || '';
@@ -22,6 +22,15 @@ export function requireArchiveCapacity(capability, bytes) {
 }
 
 export function selectArchiveEpisode(episodes, request, publication, archiveName = '', { officialLatest = 0 } = {}) {
+  // The import service has freshly verified the full share and file identity.
+  // Recheck the independently numbered archive before inspecting its contents.
+  if (publication && isSerialArchivePost(request, publication)) {
+    const n = archiveName.match(/^(\d{1,4})\.(?:zip|rar|7z)$/i);
+    if (!Number.isInteger(officialLatest) || request.episode > officialLatest || Number(n?.[1]) !== request.episode || publication.latest_episode !== request.episode) {
+      throw archiveError('压缩包与官方更新集数不一致。', 'ARCHIVE_WORK_MISMATCH');
+    }
+    publication = { ...publication, year: request.year };
+  }
   if (!publication || !isExactWorkTitle(request.title, publication.work_title || '')
     || publication.category !== request.category || (request.year && publication.year && request.year !== publication.year && !isLaterAnimeSeason(request, publication))) {
     throw archiveError('资源发布信息与所选作品版本不符，未入库。', 'ARCHIVE_WORK_MISMATCH');
