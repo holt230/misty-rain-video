@@ -550,6 +550,12 @@ export const handleApiRequest = async (request, response, context) => {
       return true;
     }
 
+    if (pathname === '/api/library-maintenance/run' && request.method === 'POST') {
+      const result = context.libraryMaintenance.triggerUser(user);
+      sendSuccess(response, result.status, result.started ? '已开始后台补集巡检' : result.status.running ? '后台补集正在运行中' : '自动追更未启用');
+      return true;
+    }
+
     if (pathname === '/api/library-updates/apply' && request.method === 'POST') {
       const body = await readRequestBody(request, 32 * 1024);
       const requestedFids = Array.isArray(body?.quarkFids)

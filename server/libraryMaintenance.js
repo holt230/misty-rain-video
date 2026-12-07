@@ -66,54 +66,83 @@ export class LibraryMaintenance {
     };
   }
 
-  async runOnce() {
+  triggerUser(user) {
+    if (!this.enabled || this.stopped || this.running || !user?.username) {
+      return { started: false, status: this.status(user) };
+    }
+    this.running = true;
+    const task = this.#executeRun({ onlyUsername: user.username, force: true })
+      .catch(() => { /* Per-user errors are persisted in maintenance state. */ })
+      .finally(() => { this.running = false; });
+    this.currentRun = task;
+    return { started: true, status: this.status(user) };
+  }
+
+  async runOnce(options = {}) {
     if (!this.enabled || this.running || this.stopped) return;
     this.running = true;
     try {
-      for (const record of this.context.authService.users) {
-        if (this.stopped) break;
-        const user = this.context.authService.publicUser(record);
-        const data = this.context.userContext(user);
-        const state = data.maintenanceRepository.read();
-        state.items ||= {};
-        try {
-          const library = await this.context.quarkGateway.listLibrary(user);
-          const metadata = data.mediaRepository.all();
-          // Exact FIDs only. Legacy title matching can associate the wrong
-          // duplicate directory and is unsuitable for unattended writes.
-          const cards = library.map(item => {
-            const saved = metadata.find(card => card.quarkFid === item.quarkFid);
-            return saved ? { ...saved, ...item, quarkShareUrl: saved.quarkShareUrl || '', quarkPasscode: saved.quarkPasscode || '' } : null;
-          // 自动补集仅适用于电视剧；动漫和其他分类保留手动添加。
-          }).filter(card => card && card.category === 'tv' && !card.quarkArchiveImported);
-          const fids = new Set(cards.map(card => card.quarkFid));
-          for (const fid of Object.keys(state.items)) if (!fids.has(fid)) delete state.items[fid];
-          const due = cards.filter(card => {
-            const prior = state.items[card.quarkFid];
-            return !prior || prior.source !== sourceFingerprint(card)
-              || (prior.status === 'retrying' && prior.failurePolicyVersion !== FAILURE_POLICY_VERSION)
-              || prior.nextCheckAt <= this.now();
-          }).sort((a, b) => (state.items[a.quarkFid]?.nextCheckAt || 0) - (state.items[b.quarkFid]?.nextCheckAt || 0)).slice(0, 20);
-          let searches = 0;
-          for (const card of due) {
-            if (this.stopped) break;
-            const prior = state.items[card.quarkFid];
-            const source = sourceFingerprint(card);
-            const entry = prior?.source === source ? { ...prior } : { source, unavailableCount: 0, failures: 0 };
-            // Recheck legacy HTTP failures once after this classification fix;
-            // do not inherit their six-hour backoff or unverified failure count.
-            if (entry.failurePolicyVersion !== FAILURE_POLICY_VERSION) {
-              entry.failurePolicyVersion = FAILURE_POLICY_VERSION;
-              entry.unavailableCount = 0;
-              entry.failures = 0;
-            }
-            entry.title = card.title;
-            entry.checkedAt = new Date(this.now()).toISOString();
-            entry.addedCount = 0;
-            let confirmedUnavailable = false;
-            try {
+      await this.#executeRun(options);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  async #executeRun({ onlyUsername = '', force = false } = {}) {
+    const users = onlyUsername
+      ? this.context.authService.users.filter(record => record.username === onlyUsername)
+      : this.context.authService.users;
+    const hasAutoCatchUp = typeof this.context.archiveBatch?.catchUpAuto === 'function';
+    for (const record of users) {
+      if (this.stopped) break;
+      const user = this.context.authService.publicUser(record);
+      const data = this.context.userContext(user);
+      const state = data.maintenanceRepository.read();
+      state.items ||= {};
+      try {
+        const library = await this.context.quarkGateway.listLibrary(user);
+        const metadata = data.mediaRepository.all();
+        // Exact FIDs only. Legacy title matching can associate the wrong
+        // duplicate directory and is unsuitable for unattended writes.
+        const cards = library.map(item => {
+          const saved = metadata.find(card => card.quarkFid === item.quarkFid);
+          return saved ? { ...saved, ...item, quarkShareUrl: saved.quarkShareUrl || '', quarkPasscode: saved.quarkPasscode || '' } : null;
+        // 自动补集仅适用于电视剧；动漫和其他分类保留手动添加。
+        }).filter(card => card && card.category === 'tv' && (!card.quarkArchiveImported || hasAutoCatchUp));
+        const fids = new Set(cards.map(card => card.quarkFid));
+        for (const fid of Object.keys(state.items)) if (!fids.has(fid)) delete state.items[fid];
+        const due = cards.filter(card => {
+          if (force) return true;
+          const prior = state.items[card.quarkFid];
+          return !prior || prior.source !== sourceFingerprint(card)
+            || (prior.status === 'retrying' && prior.failurePolicyVersion !== FAILURE_POLICY_VERSION)
+            || prior.nextCheckAt <= this.now();
+        }).sort((a, b) => (state.items[a.quarkFid]?.nextCheckAt || 0) - (state.items[b.quarkFid]?.nextCheckAt || 0)).slice(0, 20);
+        let searches = 0;
+        for (const card of due) {
+          if (this.stopped) break;
+          const prior = state.items[card.quarkFid];
+          const source = sourceFingerprint(card);
+          const entry = prior?.source === source ? { ...prior } : { source, unavailableCount: 0, failures: 0 };
+          // Recheck legacy HTTP failures once after this classification fix;
+          // do not inherit their six-hour backoff or unverified failure count.
+          if (entry.failurePolicyVersion !== FAILURE_POLICY_VERSION) {
+            entry.failurePolicyVersion = FAILURE_POLICY_VERSION;
+            entry.unavailableCount = 0;
+            entry.failures = 0;
+          }
+          entry.title = card.title;
+          entry.checkedAt = new Date(this.now()).toISOString();
+          entry.addedCount = 0;
+          let confirmedUnavailable = false;
+          let customNextCheckAt = 0;
+          try {
+            const directCheckEligible = !card.quarkArchiveImported && (!hasAutoCatchUp || (Boolean(card.quarkShareUrl) && card.quarkSelectionFids === undefined));
+            let directChecked = false;
+            if (directCheckEligible) {
               const [status] = await this.context.quarkGateway.checkLibraryUpdates([card], user, { force: true });
               if (status.updateCheckAvailable) {
+                directChecked = true;
                 entry.code = '';
                 entry.unavailableCount = 0;
                 entry.candidateCursor = 0;
@@ -142,7 +171,7 @@ export class LibraryMaintenance {
                 if (unavailable && card.quarkSelectionFids !== undefined) {
                   entry.message = '所选来源暂不可用，保留你的选集范围等待恢复；不会自动改为保存全部';
                 }
-                if (entry.unavailableCount >= UNAVAILABLE_THRESHOLD && card.quarkSelectionFids === undefined && searches < 2 && !this.stopped) {
+                if (!hasAutoCatchUp && entry.unavailableCount >= UNAVAILABLE_THRESHOLD && card.quarkSelectionFids === undefined && searches < 2 && !this.stopped) {
                   searches += 1;
                   const results = await this.context.resourceSearch.search(card.title, { force: true, priority: 'background' });
                   const candidatePool = [...new Map((results.merged_by_type?.quark || [])
@@ -183,37 +212,80 @@ export class LibraryMaintenance {
                   }
                 }
               }
-            } catch (error) {
-              if (error?.code === 'QUARK_AUTH_REQUIRED') throw error;
-              entry.failures = (entry.failures || 0) + 1;
-              entry.code = error?.code || '';
-              if (!confirmedUnavailable) entry.unavailableCount = 0;
-              entry.status = 'retrying';
-              entry.message = confirmedUnavailable && entry.unavailableCount >= UNAVAILABLE_THRESHOLD
-                ? '原来源已确认不可用，新来源检查暂未完成，将自动重试；已有剧集保留'
-                : messageForError(error);
             }
-            if (entry.addedCount || entry.status === 'relinked') {
-              entry.lastActionAt = entry.checkedAt;
-              entry.lastAction = entry.message;
+
+            if (hasAutoCatchUp && !this.stopped) {
+              const auto = await this.context.archiveBatch.catchUpAuto(card, user, { shouldStop: () => this.stopped });
+              if (auto.status === 'up_to_date') {
+                entry.code = '';
+                entry.unavailableCount = 0;
+                entry.failures = 0;
+                entry.status = entry.addedCount ? 'updated' : 'current';
+                entry.message = entry.addedCount
+                  ? `已自动补充 ${entry.addedCount} 集，已是官方最新（第 ${auto.officialLatest} 集）`
+                  : auto.message;
+                if (auto.completed) customNextCheckAt = this.now() + 24 * 60 * MINUTE;
+              } else if (auto.status === 'updated' || auto.status === 'partial') {
+                entry.code = auto.code || '';
+                entry.unavailableCount = 0;
+                entry.failures = 0;
+                entry.addedCount = (entry.addedCount || 0) + (auto.addedCount || 0);
+                entry.status = 'updated';
+                entry.message = auto.remainingCount
+                  ? `已自动补充 ${entry.addedCount} 集（官方更至第 ${auto.officialLatest} 集，还差 ${auto.remainingCount} 集待下轮继续补齐）`
+                  : `已自动补充 ${entry.addedCount} 集，已是官方最新（第 ${auto.officialLatest} 集）`;
+                if (auto.completed) customNextCheckAt = this.now() + 24 * 60 * MINUTE;
+                else if (auto.hasMoreInPlan) customNextCheckAt = this.now() + Math.min(this.intervalMs, 5 * MINUTE);
+              } else if (auto.status === 'no_sources') {
+                entry.code = '';
+                entry.unavailableCount = 0;
+                entry.failures = 0;
+                entry.status = entry.addedCount ? 'updated' : 'current';
+                entry.message = entry.addedCount
+                  ? `已自动补充 ${entry.addedCount} 集；${auto.message}`
+                  : auto.message;
+              } else if (auto.status === 'no_space' || auto.status === 'no_capability' || auto.status === 'failed') {
+                entry.failures = (entry.failures || 0) + 1;
+                entry.code = auto.code || '';
+                entry.status = 'retrying';
+                entry.message = auto.message;
+              } else if (auto.status === 'busy' || auto.status === 'stopped') {
+                entry.status = entry.addedCount ? 'updated' : 'current';
+                entry.message = auto.message;
+              } else if (!directChecked) {
+                entry.code = auto.code || entry.code || '';
+                entry.status = 'retrying';
+                entry.message = auto.message || entry.message || '暂时无法确认官方更新进度，稍后重试';
+              }
             }
-            // A confirmed dead share needs continued candidate discovery;
-            // temporary source-check failures retain exponential backoff.
-            entry.nextCheckAt = this.now() + (entry.unavailableCount >= UNAVAILABLE_THRESHOLD
-              ? this.intervalMs
-              : Math.min(6 * 60 * MINUTE, this.intervalMs * 2 ** Math.min(4, Math.max(0, (entry.failures || 0) - 3))));
-            state.items[card.quarkFid] = entry;
-            data.maintenanceRepository.write(state);
+          } catch (error) {
+            if (error?.code === 'QUARK_AUTH_REQUIRED') throw error;
+            entry.failures = (entry.failures || 0) + 1;
+            entry.code = error?.code || '';
+            if (!confirmedUnavailable) entry.unavailableCount = 0;
+            entry.status = 'retrying';
+            entry.message = confirmedUnavailable && entry.unavailableCount >= UNAVAILABLE_THRESHOLD
+              ? '原来源已确认不可用，新来源检查暂未完成，将自动重试；已有剧集保留'
+              : messageForError(error);
           }
-          state.message = cards.length ? '' : '暂无可自动追更的来源记录；新入库影片会自动纳入维护';
-        } catch (error) {
-          state.message = messageForError(error);
+          if (entry.addedCount || entry.status === 'relinked') {
+            entry.lastActionAt = entry.checkedAt;
+            entry.lastAction = entry.message;
+          }
+          // A confirmed dead share needs continued candidate discovery;
+          // temporary source-check failures retain exponential backoff.
+          entry.nextCheckAt = customNextCheckAt || (this.now() + (entry.unavailableCount >= UNAVAILABLE_THRESHOLD
+            ? this.intervalMs
+            : Math.min(6 * 60 * MINUTE, this.intervalMs * 2 ** Math.min(4, Math.max(0, (entry.failures || 0) - 3)))));
+          state.items[card.quarkFid] = entry;
+          data.maintenanceRepository.write(state);
         }
-        state.checkedAt = new Date(this.now()).toISOString();
-        data.maintenanceRepository.write(state);
+        state.message = cards.length ? '' : '暂无可自动追更的电视剧记录；新入库电视剧会自动纳入维护';
+      } catch (error) {
+        state.message = messageForError(error);
       }
-    } finally {
-      this.running = false;
+      state.checkedAt = new Date(this.now()).toISOString();
+      data.maintenanceRepository.write(state);
     }
   }
 }

@@ -11,9 +11,10 @@ const titleKey = (input, user) => `${user.username}\n${input.category}\n${search
 const sourceFingerprint = card => card ? digest([card.quarkFid, card.quarkShareUrl || '', card.quarkPasscode || '',
   card.quarkSelectionFids === undefined ? null : card.quarkSelectionFids]) : '';
 
-function validateInput(input) {
+function validateInput(input, { requireShareUrl = true } = {}) {
+  const hasShare = Boolean(input?.shareUrl);
   if (!input || typeof input.title !== 'string' || !input.title.trim() || input.title.length > 160 || input.category !== 'tv'
-    || !/^https:\/\/pan\.quark\.cn\/s\/[a-zA-Z0-9]+$/.test(input.shareUrl || '')
+    || ((requireShareUrl || hasShare) && !/^https:\/\/pan\.quark\.cn\/s\/[a-zA-Z0-9]+$/.test(input.shareUrl || ''))
     || (input.quarkFid != null && (typeof input.quarkFid !== 'string' || !/^[a-zA-Z0-9_-]{0,240}$/.test(input.quarkFid)))
     || (input.year && !/^(?:19|20)\d{2}$/.test(String(input.year)))) {
     throw archiveError('补集信息不正确，请重新搜索。', 'INVALID_ARCHIVE_REQUEST', 400);
@@ -132,12 +133,14 @@ export class ArchiveBatchService {
     return job;
   }
 
-  async plan(input, user, previousJob) {
-    validateInput(input);
+  async plan(input, user, previousJob, { requireShareUrl = true, priority = 'interactive', officialOverride = null, libraryOverride = null } = {}) {
+    validateInput(input, { requireShareUrl });
     const [library, capability, search, official] = await Promise.all([
-      this.gateway.describeArchiveLibrary(input, user), this.gateway.getArchiveCapabilities(),
-      this.resourceSearch.search(input.title, { category: 'tv' }),
-      previousJob ? { year: previousJob.input.year, latestEpisode: previousJob.officialLatest } : this.confirmOfficialWork(input)
+      libraryOverride ? Promise.resolve(libraryOverride) : this.gateway.describeArchiveLibrary(input, user),
+      this.gateway.getArchiveCapabilities(),
+      this.resourceSearch.search(input.title, { category: 'tv', priority }),
+      officialOverride ? Promise.resolve(officialOverride)
+        : previousJob ? { year: previousJob.input.year, latestEpisode: previousJob.officialLatest } : this.confirmOfficialWork(input)
     ]);
     const saved = library.quarkFid && this.userContext?.(user).mediaRepository.all().find(item => item.quarkFid === library.quarkFid);
     if (previousJob?.sourceFingerprint && sourceFingerprint(saved) !== previousJob.sourceFingerprint) {
@@ -207,14 +210,174 @@ export class ArchiveBatchService {
       catch (error) { reason = error.message; }
     }
     const identity = { owner: user.username, title: input.title, category: 'tv', year: String(official.year || input.year || ''),
-      targetFid: library.quarkFid, sourceFingerprint: sourceFingerprint(saved), latest: official.latestEpisode, existingEpisodes, items: selected.items };
+      targetFid: library.quarkFid, sourceFingerprint: sourceFingerprint(saved), latest: official.latestEpisode, completed: Boolean(official.completed), existingEpisodes, items: selected.items };
     const token = digest(identity);
-    return { identity, public: { token, title: input.title, targetFid: library.quarkFid,
+    return { identity, capability, public: { token, title: input.title, targetFid: library.quarkFid,
       officialLatest: official.latestEpisode, officialPlatform: official.platform || '', existingEpisodes,
       plannedEpisodes: selected.items.map(item => item.episode), missingEpisodes: selected.missing,
       totalArchiveBytes, totalVideoBytes, recommendedFreeBytes, freeBytes: capability.freeBytes, unavailableSources, uncheckedSources, searchIncomplete,
       qualities: [...new Set(selected.items.map(item => item.quality).filter(Boolean))],
       canStart: Boolean(required.length && !selected.missing.length && !reason), reason } };
+  }
+
+  /**
+   * Unattended incremental TV catch-up: compares the user's TV library folder against
+   * confirmed official progress, searches verified direct-video & archive sources,
+   * respects capacity/SVIP constraints, and appends available missing episodes in-place.
+   */
+  async catchUpAuto(card, user, { shouldStop = () => false, maxEpisodes = 12 } = {}) {
+    if (!card || card.category !== 'tv' || !card.quarkFid || !card.title) {
+      return { status: 'skipped', addedCount: 0, remainingCount: 0, message: '仅支持已入库电视剧自动补集' };
+    }
+    const shareUrl = /^https:\/\/pan\.quark\.cn\/s\/[a-zA-Z0-9]+$/.test(card.quarkShareUrl || '') ? card.quarkShareUrl : '';
+    const input = {
+      title: card.title,
+      category: 'tv',
+      year: /^(?:19|20)\d{2}$/.test(String(card.year || '')) ? String(card.year) : '',
+      quarkFid: card.quarkFid,
+      ...(shareUrl ? { shareUrl } : {}),
+      catalogId: card.catalogId || '',
+      poster: card.poster || ''
+    };
+    const key = titleKey(input, user);
+    if (this.activeTitles.has(key) || this.starting.has(key) || this.active.size >= 2) {
+      return { status: 'busy', addedCount: 0, remainingCount: 0, message: '当前有补集任务正在进行，稍后自动续检' };
+    }
+    let official;
+    try {
+      official = await this.confirmOfficialWork(input);
+    } catch (error) {
+      return { status: 'official_unavailable', code: error?.code || 'OFFICIAL_PROGRESS_UNAVAILABLE', addedCount: 0, remainingCount: 0, message: error?.message || '暂时无法确认官方更新进度' };
+    }
+    if (shouldStop()) return { status: 'stopped', addedCount: 0, remainingCount: 0, message: '后台维护已停止' };
+    let library;
+    try {
+      library = await this.gateway.describeArchiveLibrary(input, user);
+    } catch (error) {
+      if (error?.code === 'QUARK_AUTH_REQUIRED') throw error;
+      return { status: 'skipped', code: error?.code || 'ARCHIVE_TARGET_UNAVAILABLE', addedCount: 0, remainingCount: 0, message: error?.message || '暂无法确认该剧片库目录' };
+    }
+    if (!library.quarkFid) {
+      return { status: 'skipped', code: 'ARCHIVE_TARGET_CHANGED', addedCount: 0, remainingCount: 0, message: '未找到对应片库目录' };
+    }
+    const existingSet = new Set(library.episodes.map(item => item.episodeNumber).filter(n => n > 0 && n <= official.latestEpisode));
+    const missingCount = official.latestEpisode - existingSet.size;
+    if (missingCount <= 0) {
+      return {
+        status: 'up_to_date',
+        officialLatest: official.latestEpisode,
+        completed: Boolean(official.completed || (official.totalEpisodes && official.totalEpisodes === official.latestEpisode)),
+        addedCount: 0,
+        remainingCount: 0,
+        message: official.completed ? `全 ${official.latestEpisode} 集已完结，片库已完整保存` : `已是官方最新（第 ${official.latestEpisode} 集），暂无待补剧集`
+      };
+    }
+    if (shouldStop()) return { status: 'stopped', addedCount: 0, remainingCount: missingCount, message: '后台维护已停止' };
+
+    let plan;
+    try {
+      plan = await this.plan(input, user, undefined, { requireShareUrl: false, priority: 'background', officialOverride: official, libraryOverride: library });
+    } catch (error) {
+      if (error?.code === 'QUARK_AUTH_REQUIRED') throw error;
+      return { status: 'skipped', code: error?.code || 'ARCHIVE_PLAN_FAILED', officialLatest: official.latestEpisode, addedCount: 0, remainingCount: missingCount, message: error?.message || '本轮补集核对未完成，下轮继续重试' };
+    }
+    const capability = plan.capability || {};
+    if (!capability.isAuthenticated) throw archiveError('网盘登录已失效，请重新登录。', 'QUARK_AUTH_REQUIRED', 401);
+
+    const allFound = plan.identity.items;
+    if (!allFound.length) {
+      return {
+        status: 'no_sources',
+        officialLatest: official.latestEpisode,
+        addedCount: 0,
+        remainingCount: missingCount,
+        message: `官方已更新至第 ${official.latestEpisode} 集（缺 ${missingCount} 集），暂未找到可确认片源，下轮继续检查`
+      };
+    }
+
+    const limit = Math.max(1, Math.min(50, Number(maxEpisodes) || 12));
+    const eligible = capability.isSvip ? allFound : allFound.filter(item => item.kind === 'video');
+    if (!eligible.length) {
+      return {
+        status: 'no_capability',
+        officialLatest: official.latestEpisode,
+        addedCount: 0,
+        remainingCount: missingCount,
+        message: `官方已更新至第 ${official.latestEpisode} 集，当前仅有压缩包片源且账号不支持云解压，等待直传片源`
+      };
+    }
+
+    const freeBytes = Number(capability.freeBytes);
+    const hasKnownFree = Number.isFinite(freeBytes);
+    const selectedItems = [];
+    let totalVideoBytes = 0, totalArchiveBytes = 0, largestArchiveBytes = 0;
+    for (const item of eligible) {
+      if (selectedItems.length >= limit) break;
+      if (item.kind === 'archive') {
+        if (!hasKnownFree) continue;
+        const nextArchive = totalArchiveBytes + item.bytes;
+        const nextLargest = Math.max(largestArchiveBytes, item.bytes);
+        const needed = totalVideoBytes + nextArchive * 2 + nextLargest;
+        if (freeBytes < nextLargest * 3 || freeBytes < needed) continue;
+        totalArchiveBytes = nextArchive;
+        largestArchiveBytes = nextLargest;
+        selectedItems.push(item);
+      } else {
+        const nextVideo = totalVideoBytes + item.bytes;
+        const needed = nextVideo + totalArchiveBytes * 2 + largestArchiveBytes;
+        if (hasKnownFree && freeBytes < needed) continue;
+        totalVideoBytes = nextVideo;
+        selectedItems.push(item);
+      }
+    }
+    if (!selectedItems.length) {
+      return {
+        status: 'no_space',
+        officialLatest: official.latestEpisode,
+        addedCount: 0,
+        remainingCount: missingCount,
+        message: hasKnownFree ? '网盘可用空间不足，暂缓自动补集，清理后将自动重试' : '暂时无法确认网盘空间，暂缓自动解压补集'
+      };
+    }
+
+    const boundedPlan = {
+      ...plan,
+      identity: { ...plan.identity, items: selectedItems },
+      public: { ...plan.public, token: digest({ ...plan.identity, items: selectedItems }) }
+    };
+    const jobSummary = await this.launch(boundedPlan, input, user, key, undefined, [], { allowPartial: true, background: true, shouldStop });
+    const runningTask = this.active.get(jobSummary.id);
+    if (runningTask) await runningTask;
+    const finished = await this.load(jobSummary.id, user);
+    const addedCount = finished.completedEpisodes.length;
+    const remainingCount = Math.max(0, missingCount - addedCount);
+    const hasMoreInPlan = eligible.length > selectedItems.length;
+    if (finished.status === 'failed' && finished.error?.code === 'QUARK_AUTH_REQUIRED') {
+      throw archiveError(finished.error.message || '网盘登录已失效', 'QUARK_AUTH_REQUIRED', 401);
+    }
+    if (addedCount > 0) {
+      const doneAll = remainingCount === 0;
+      return {
+        status: doneAll ? 'updated' : 'partial',
+        officialLatest: official.latestEpisode,
+        completed: Boolean(doneAll && (official.completed || (official.totalEpisodes && official.totalEpisodes === official.latestEpisode))),
+        addedCount,
+        remainingCount,
+        hasMoreInPlan,
+        code: finished.error?.code || '',
+        message: doneAll
+          ? `已自动补充 ${addedCount} 集，已是官方最新（第 ${official.latestEpisode} 集）`
+          : `已自动补充 ${addedCount} 集（官方更至第 ${official.latestEpisode} 集，还差 ${remainingCount} 集待下轮继续补齐）`
+      };
+    }
+    return {
+      status: finished.status === 'paused' ? 'stopped' : 'failed',
+      officialLatest: official.latestEpisode,
+      addedCount: 0,
+      remainingCount,
+      code: finished.error?.code || '',
+      message: finished.error?.message || finished.message || '本轮自动补集未完成，下轮继续重试'
+    };
   }
 
   async confirmOfficialWork(input) {
@@ -282,18 +445,19 @@ export class ArchiveBatchService {
     return this.launch(plan, input, user, key, job, retained);
   }
 
-  async launch(plan, input, user, key, previousJob, retained = []) {
+  async launch(plan, input, user, key, previousJob, retained = [], { allowPartial = false, background = false, shouldStop = () => false } = {}) {
     if (this.active.size >= 2) throw archiveError('当前补集任务较多，请稍后重试。', 'ARCHIVE_BUSY', 429);
     const id = previousJob?.id || plan.public.token.slice(0, 32);
     const job = { id, owner: user.username, input: { title: input.title, category: 'tv', year: plan.identity.year,
       catalogId: String(input.catalogId || '').slice(0, 240), poster: String(input.poster || '').slice(0, 2048) },
       targetFid: plan.identity.targetFid, sourceFingerprint: plan.identity.sourceFingerprint, officialLatest: plan.identity.latest,
+      allowPartial, background,
       items: [...retained, ...plan.identity.items], completedEpisodes: retained.map(item => item.episode),
       currentEpisode: 0, cleanupPendingCount: previousJob?.cleanupPendingCount || 0, status: 'running',
       message: previousJob ? '正在继续补齐剩余剧集。' : '补集已开始，可以继续浏览。', stopRequested: false };
     this.activeTitles.set(key, id);
     try { await this.persist(job); } catch (error) { this.activeTitles.delete(key); throw error; }
-    const task = this.run(job, user).catch(error => {
+    const task = this.run(job, user, { shouldStop }).catch(error => {
       job.status = 'failed'; job.message = '补集状态暂时无法保存，请检查片库后重试。';
       console.error('[archive-batch] could not persist task status', error?.code || 'UNKNOWN');
     }).finally(() => { this.active.delete(id); this.activeTitles.delete(key); });
@@ -301,10 +465,10 @@ export class ArchiveBatchService {
     return publicBatch(job);
   }
 
-  async run(job, user) {
+  async run(job, user, { shouldStop = () => false } = {}) {
     try {
       for (const item of job.items.slice(job.completedEpisodes.length)) {
-        if (job.stopRequested) { job.status = 'paused'; job.message = '已停止补集，已保存的剧集仍在片库。'; break; }
+        if (job.stopRequested || shouldStop()) { job.status = 'paused'; job.message = '已停止补集，已保存的剧集仍在片库。'; break; }
         if (job.sourceFingerprint) {
           const current = this.userContext?.(user).mediaRepository.all().find(card => card.quarkFid === job.targetFid);
           if (sourceFingerprint(current) !== job.sourceFingerprint) throw archiveError('片库内容有变化，请重新打开影片。', 'ARCHIVE_TARGET_CHANGED', 409);
@@ -320,7 +484,7 @@ export class ArchiveBatchService {
         }
         let media, cleanupPending = false;
         if (item.kind === 'video') {
-          const fresh = await this.resourceSearch.search(job.input.title, { category: 'tv' });
+          const fresh = await this.resourceSearch.search(job.input.title, { category: 'tv', ...(job.background ? { priority: 'background' } : {}) });
           const source = (fresh?.merged_by_type?.quark || []).find(row => row.url === item.shareUrl && row.category === 'tv'
             && sameWorkEdition(row.work_title, job.input.title)
             && (!job.input.year || String(row.year || '') === job.input.year));
@@ -356,8 +520,17 @@ export class ArchiveBatchService {
         const target = await this.gateway.describeArchiveLibrary({ title: job.input.title, category: 'tv', quarkFid: job.targetFid }, user);
         const actual = new Set(target.episodes.map(episode => episode.episodeNumber));
         const missing = Array.from({ length: job.officialLatest }, (_, index) => index + 1).filter(number => !actual.has(number));
-        if (missing.length) throw archiveError(`片库仍缺 ${missing.length} 集，请重新核对后继续补集。`, 'ARCHIVE_BATCH_INCOMPLETE', 409);
-        job.status = 'success'; job.message = `已补齐第 1～${job.officialLatest} 集，可以在片库观看。`;
+        if (job.allowPartial) {
+          const missingPlanned = job.items.filter(item => !actual.has(item.episode));
+          if (missingPlanned.length) throw archiveError(`本轮计划中的 ${missingPlanned.length} 集尚未在片库确认。`, 'ARCHIVE_EPISODE_UNCONFIRMED', 409);
+          job.status = 'success';
+          job.message = missing.length
+            ? `已自动补充 ${job.completedEpisodes.length} 集，当前已存 ${actual.size}/${job.officialLatest} 集。`
+            : `已自动补齐第 1～${job.officialLatest} 集，可以在片库观看。`;
+        } else {
+          if (missing.length) throw archiveError(`片库仍缺 ${missing.length} 集，请重新核对后继续补集。`, 'ARCHIVE_BATCH_INCOMPLETE', 409);
+          job.status = 'success'; job.message = `已补齐第 1～${job.officialLatest} 集，可以在片库观看。`;
+        }
       }
       job.currentEpisode = 0; await this.persist(job);
     } catch (error) {

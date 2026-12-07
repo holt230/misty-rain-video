@@ -44,8 +44,8 @@ const officialProgressLabel = computed(() => {
     savedNumbers?.length === work.latestEpisode
     && savedNumbers.filter(n => n >= 1 && n <= work.latestEpisode).length === work.latestEpisode
   );
-  if (caughtUp) return total ? `已同步 · 共 ${total} ${unit}` : '已同步最新';
-  return total ? `官方 ${work.latestEpisode}/${total} ${unit}` : `官方更至 ${work.latestEpisode} ${unit}`;
+  if (caughtUp) return total ? `已是最新 · 共 ${total} ${unit}` : '已是最新';
+  return total ? `官方更至 ${work.latestEpisode}/${total} ${unit}` : `官方更至 ${work.latestEpisode} ${unit}`;
 });
 const emit = defineEmits<{
   (e: 'click-card', media: MediaItem): void;
@@ -91,7 +91,7 @@ const categoryLabels: Record<MediaItem['category'], string> = {
 .card-caption { display: grid; align-content: start; gap: 4px; min-height: 44px; min-width: 0; width: 100%; padding-right: 44px; }
 .media-title { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; font-size: .88rem; line-height: 1.35; font-weight: 650; }
 .media-subtitle, .resume-label, .media-progress { color: var(--text-secondary); font-size: .72rem; line-height: 1.35; overflow-wrap: anywhere; }
-.media-progress { color: var(--text-tertiary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.media-progress { color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .resume-label { display: flex; align-items: center; gap: 4px; color: var(--liquid-accent); font-weight: 600; }
 .resume-label svg { width: 12px; height: 12px; flex-shrink: 0; }
 .more-trigger { position: absolute; bottom: 0; right: 0; display: grid; width: 44px; height: 44px; place-items: center; border: 0; border-radius: 50%; color: var(--text-tertiary); background: transparent; }

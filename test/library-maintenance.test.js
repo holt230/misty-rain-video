@@ -243,3 +243,44 @@ test('选集范围变更使旧任务失效，限定来源不可用时不自动�
   assert.equal(f.calls.length, 0);
   assert.match(f.service.status(f.users[0]).items[0].message, /保留你的选集范围/);
 });
+
+test('启用自动补集引擎后覆盖压缩包入库与核对选集电视剧，已完结延长间隔并支持单用户立即巡检', async t => {
+  const f = fixture(t);
+  const repo = f.data.get('one').mediaRepository;
+  const archiveTv = { id: 'quark:arch', quarkFid: 'arch', title: '压缩包剧', category: 'tv', year: '2026', quarkArchiveImported: true };
+  const verifiedTv = { id: 'quark:ver', quarkFid: 'ver', title: '核对选集剧', category: 'tv', year: '2026', quarkShareUrl: 'https://pan.quark.cn/s/v', quarkSelectionFids: ['f1', 'f2'] };
+  const anime = { id: 'quark:ani', quarkFid: 'ani', title: '测试动漫', category: 'anime', year: '2026' };
+  repo.save(archiveTv);
+  repo.save(verifiedTv);
+  repo.save(anime);
+  f.context.quarkGateway.listLibrary = async user => user.folder === 'one' ? [card, archiveTv, verifiedTv, anime] : [];
+  f.setStatus({ updateCheckAvailable: true, newEpisodeCount: 0 });
+  const autoCalls = [];
+  f.context.archiveBatch = {
+    catchUpAuto: async (item, user) => {
+      autoCalls.push([user.username, item.quarkFid]);
+      if (item.quarkFid === 'show') return { status: 'up_to_date', officialLatest: 27, completed: true, addedCount: 0, remainingCount: 0, message: '全 27 集已完结，片库已完整保存' };
+      if (item.quarkFid === 'arch') return { status: 'updated', officialLatest: 12, completed: false, addedCount: 4, remainingCount: 0, message: '已自动补充 4 集' };
+      return { status: 'partial', officialLatest: 30, completed: false, addedCount: 12, remainingCount: 6, hasMoreInPlan: true, message: '已自动补充 12 集' };
+    }
+  };
+
+  await f.service.runOnce();
+  assert.deepEqual(autoCalls, [['one', 'show'], ['one', 'arch'], ['one', 'ver']]);
+  const state = f.data.get('one').maintenanceRepository.read().items;
+  assert.equal(state.show.nextCheckAt - Date.parse(state.show.checkedAt), 24 * 60 * 60_000);
+  assert.equal(state.arch.status, 'updated');
+  assert.equal(state.arch.addedCount, 4);
+  assert.equal(state.ver.nextCheckAt - Date.parse(state.ver.checkedAt), 5 * 60_000);
+  assert.equal(state.ani, undefined);
+
+  // 未到下次定时检查时间时，手动立即巡检只针对当前用户立即触发。
+  autoCalls.length = 0;
+  const triggered = f.service.triggerUser(f.users[0]);
+  assert.equal(triggered.started, true);
+  assert.equal(triggered.status.running, true);
+  assert.equal(f.service.triggerUser(f.users[0]).started, false);
+  await f.service.currentRun;
+  assert.equal(autoCalls.length, 3);
+  assert.equal(f.service.status(f.users[0]).running, false);
+});

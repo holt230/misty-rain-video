@@ -390,3 +390,64 @@ test('MP4 与 ZIP 覆盖和色彩相同，预览选择直接文件；修改已�
   await assert.rejects(f.service.start({ ...input, token: preview.token }, user), { code: 'ARCHIVE_PLAN_CHANGED' });
   assert.equal(f.calls.length, 0);
 });
+
+test('后台自动补集按官方进度增量补齐直传视频与压缩包，已同步跳过搜索并遵守空间与非SVIP限制', async t => {
+  const f = await fixture(t);
+  f.stored.clear();
+  for (let ep = 1; ep <= 8; ep += 1) f.stored.add(ep);
+  f.service.officialProgress = { lookup: async () => ({ works: [{ title: '折月亮', category: 'tv', year: '2026', latestEpisode: 12, totalEpisodes: 27, completed: false, platform: '爱奇艺' }] }) };
+  let searchCount = 0;
+  const importedVideos = [];
+  f.service.userContext = () => ({ mediaRepository: { all: () => [], save: () => {} } });
+  f.gateway.importShare = async req => {
+    importedVideos.push(req);
+    for (const ep of req.quarkRequiredEpisodes || []) f.stored.add(ep);
+    return { item: { quarkFid: req.appendToFid, title: req.title, category: req.category } };
+  };
+  f.service.resourceSearch.search = async (_kw, opts) => {
+    searchCount += 1;
+    assert.equal(opts.priority, 'background');
+    return { merged_by_type: { quark: [{ ...row, source: 'quark4k' }] } };
+  };
+  // 分享只有 9、10 直传视频和 11 压缩包，缺第 12 集：后台自动补集应先补 9~11 集，不因缺 12 集卡死。
+  f.gateway.getShareDetails = async () => ({
+    title: 'Z 这越亮',
+    entries: [
+      { fid: 'v9', name: 'E09.mp4', isVideo: true, episodeNumber: 9, size: 100, identityTag: 't9' },
+      { fid: 'v10', name: 'E10.mp4', isVideo: true, episodeNumber: 10, size: 100, identityTag: 't10' },
+      { fid: 'a11', name: '11.zip', isArchive: true, episodeNumber: 11, size: 200, identityTag: 't11' }
+    ]
+  });
+  const card = { title: '折月亮', category: 'tv', year: '2026', quarkFid: 'old-library' };
+  const partial = await f.service.catchUpAuto(card, user);
+  assert.equal(partial.status, 'partial');
+  assert.equal(partial.addedCount, 3);
+  assert.equal(partial.remainingCount, 1);
+  assert.deepEqual(importedVideos.map(item => item.quarkRequiredEpisodes[0]), [9, 10]);
+  assert.deepEqual(f.calls.map(item => item.episode), [11]);
+  assert.deepEqual([...f.stored].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+  // 仅剩第 12 集且只出压缩包时，非 SVIP 不强行解压，空间不足时暂缓。
+  f.gateway.getShareDetails = async () => ({
+    title: 'Z 这越亮',
+    entries: [{ fid: 'a12', name: '12.zip', isArchive: true, episodeNumber: 12, size: 500, identityTag: 't12' }]
+  });
+  f.gateway.getArchiveCapabilities = async () => ({ isAuthenticated: true, isSvip: false, freeBytes: 100000 });
+  const noSvip = await f.service.catchUpAuto(card, user);
+  assert.equal(noSvip.status, 'no_capability');
+
+  f.gateway.getArchiveCapabilities = async () => ({ isAuthenticated: true, isSvip: true, freeBytes: 100 });
+  const noSpace = await f.service.catchUpAuto(card, user);
+  assert.equal(noSpace.status, 'no_space');
+
+  // 空间充足时补齐第 12 集，完成后再次检查不再发起搜索。
+  f.gateway.getArchiveCapabilities = async () => ({ isAuthenticated: true, isSvip: true, freeBytes: 100000 });
+  const done = await f.service.catchUpAuto(card, user);
+  assert.equal(done.status, 'updated');
+  assert.equal(done.addedCount, 1);
+  assert.equal(done.remainingCount, 0);
+  const searchesBefore = searchCount;
+  const synced = await f.service.catchUpAuto(card, user);
+  assert.equal(synced.status, 'up_to_date');
+  assert.equal(searchCount, searchesBefore);
+});
