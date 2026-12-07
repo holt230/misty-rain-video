@@ -104,7 +104,8 @@ const officialProgressHeading = computed(() => {
   const work = props.officialProgress;
   if (!work) return '';
   if (work.completed) return `官方已完结 · 全 ${work.latestEpisode} 集`;
-  return work.totalEpisodes && work.totalEpisodes >= work.latestEpisode
+  if (work.totalEpisodes && work.totalEpisodes === work.latestEpisode) return `官方全 ${work.totalEpisodes} 集已更完`;
+  return work.totalEpisodes && work.totalEpisodes > work.latestEpisode
     ? `官方更新至第 ${work.latestEpisode} 集 · 共 ${work.totalEpisodes} 集`
     : `官方更新至第 ${work.latestEpisode} 集`;
 });

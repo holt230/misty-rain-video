@@ -324,8 +324,9 @@ const officialProgressLine = computed(() => {
   const work = officialWork.value;
   if (!work) return '';
   if (work.completed) return `官方已完结 · 全 ${work.latestEpisode} 集 · ${work.platform}`;
-  const total = work.totalEpisodes && work.totalEpisodes >= work.latestEpisode ? ` · 共 ${work.totalEpisodes} 集` : '';
-  return `已更新至第 ${work.latestEpisode} 集${total} · ${work.platform}`;
+  if (work.totalEpisodes && work.totalEpisodes === work.latestEpisode) return `官方全 ${work.totalEpisodes} 集已更完 · ${work.platform}`;
+  const total = work.totalEpisodes && work.totalEpisodes > work.latestEpisode ? ` · 共 ${work.totalEpisodes} 集` : '';
+  return `官方更新至第 ${work.latestEpisode} 集${total} · ${work.platform}`;
 });
 const episodeStatus = computed(() => {
   const episode = currentEpisode.value;

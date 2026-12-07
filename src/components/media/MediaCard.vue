@@ -11,7 +11,7 @@ const props = defineProps<{ media: MediaItem; backdrop?: string; resume?: Playba
 const availability = computed(() => {
   const { category, localEpisodeNumbers, localEpisodeCount } = props.media;
   if (category === 'movie' || category === 'variety') return categoryLabels[category];
-  if (localEpisodeNumbers?.length) return '可看' + episodeRangeLabel(localEpisodeNumbers);
+  if (localEpisodeNumbers?.length) return '已存' + episodeRangeLabel(localEpisodeNumbers);
   if (localEpisodeCount && localEpisodeCount > 0) return `已保存 ${localEpisodeCount} 个视频`;
   return '查看选集';
 });
@@ -24,7 +24,7 @@ const availabilityBadge = computed(() => {
   const { category, localEpisodeCount, localEpisodeNumbers } = props.media;
   if (category === 'movie') return (localEpisodeCount || localEpisodeNumbers?.length || 0) > 0 ? '正片' : '';
   const count = localEpisodeNumbers?.length || localEpisodeCount || 0;
-  return count > 0 ? '可看 ' + count + (category === 'variety' ? ' 期' : ' 集') : '';
+  return count > 0 ? '已存 ' + count + (category === 'variety' ? ' 期' : ' 集') : '';
 });
 const resumeLabel = computed(() => {
   const number = props.resume?.episodeNumber || 0;
@@ -34,10 +34,16 @@ const resumeLabel = computed(() => {
 const officialProgressLabel = computed(() => {
   const work = props.officialProgress;
   if (props.media.category !== 'tv' || !work) return '';
+  const total = work.totalEpisodes && work.totalEpisodes >= work.latestEpisode ? work.totalEpisodes : 0;
   if (work.completed) return `已完结 · 全 ${work.latestEpisode} 集`;
-  return work.totalEpisodes && work.totalEpisodes >= work.latestEpisode
-    ? `更新至第 ${work.latestEpisode} 集 · 全 ${work.totalEpisodes} 集`
-    : `更新至第 ${work.latestEpisode} 集`;
+  if (total && work.latestEpisode === total) return `全 ${total} 集已更完`;
+  const savedNumbers = props.media.localEpisodeNumbers;
+  const caughtUp = Boolean(
+    savedNumbers?.length
+    && savedNumbers.filter(n => n >= 1 && n <= work.latestEpisode).length >= work.latestEpisode
+  );
+  if (caughtUp) return total ? `已追平官方 · 共 ${total} 集` : '已追平官方';
+  return total ? `官方更至 ${work.latestEpisode} 集 · 共 ${total} 集` : `官方更至 ${work.latestEpisode} 集`;
 });
 const emit = defineEmits<{
   (e: 'click-card', media: MediaItem): void;
