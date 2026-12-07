@@ -24,7 +24,7 @@ await build({
   bundle: true, outfile: cardOut, format: 'esm', platform: 'browser', external: ['vue'],
   define: { 'import.meta.env.BASE_URL': '"/"', 'process.env.NODE_ENV': '"test"' }, logLevel: 'silent',
   plugins: [{ name: 'visual-children', setup(builder) {
-    builder.onLoad({ filter: /\.vue$/ }, () => ({ contents: 'export default { props: ["label"], render() { return null; } };', loader: 'js' }));
+    builder.onLoad({ filter: /\.vue$/ }, () => ({ contents: 'import { h } from "vue"; export default { props: ["label"], render() { return this.label ? h("span", { class: "stub-badge" }, this.label) : null; } };', loader: 'js' }));
   } }]
 });
 const { default: MediaCard } = await import(pathToFileURL(cardOut).href);
@@ -46,8 +46,11 @@ const mountCard = props => {
   return { app, host, state };
 };
 
-test('片库电视剧卡片展示当前更新集数与全集总集数，并保留续看与电影/动漫原有展示', async () => {
-  const media = { id: 'tv-1', title: '此刻的生活', category: 'tv', tag: '4K', poster: '', localEpisodeCount: 8 };
+test('片库电视剧卡片区分已存与官方进度，消除重复数字并保留续看与电影/动漫原有展示', async () => {
+  const media = {
+    id: 'tv-1', title: '此刻的生活', category: 'tv', tag: '4K', poster: '',
+    localEpisodeCount: 8, localEpisodeNumbers: [1, 2, 3, 4, 5, 6, 7, 8]
+  };
   const resume = { id: 'h1', media, episodeFid: 'e5', episodeNumber: 5, episodeTitle: '第5集', position: 120, duration: 2400, completed: false, updatedAt: '' };
   const view = mountCard({
     media,
@@ -56,8 +59,20 @@ test('片库电视剧卡片展示当前更新集数与全集总集数，并保�
   });
   try {
     await nextTick();
-    assert.equal(view.host.querySelector('.media-progress').textContent, '更新至第 12 集 · 全 30 集');
+    assert.equal(view.host.querySelector('.stub-badge').textContent, '已存 8 集');
+    assert.equal(view.host.querySelector('.media-progress').textContent, '官方更至 12 集 · 共 30 集');
     assert.match(view.host.querySelector('.resume-label').textContent, /续看第 5 集/);
+
+    // 片库已追平官方最新集时，不再重复展示集数。
+    view.state.media = { ...media, localEpisodeCount: 12, localEpisodeNumbers: Array.from({ length: 12 }, (_, i) => i + 1) };
+    await nextTick();
+    assert.equal(view.host.querySelector('.stub-badge').textContent, '已存 12 集');
+    assert.equal(view.host.querySelector('.media-progress').textContent, '已追平官方 · 共 30 集');
+
+    // 最新集等于总集数但平台未标完结（如爱奇艺 27/27）时，不重复写“更新至 27 · 全 27”。
+    view.state.officialProgress = { ...view.state.officialProgress, latestEpisode: 27, totalEpisodes: 27, completed: false };
+    await nextTick();
+    assert.equal(view.host.querySelector('.media-progress').textContent, '全 27 集已更完');
 
     view.state.officialProgress = { ...view.state.officialProgress, latestEpisode: 27, totalEpisodes: 27, completed: true };
     await nextTick();
@@ -65,7 +80,7 @@ test('片库电视剧卡片展示当前更新集数与全集总集数，并保�
 
     view.state.officialProgress = { ...view.state.officialProgress, latestEpisode: 29, totalEpisodes: undefined, completed: false };
     await nextTick();
-    assert.equal(view.host.querySelector('.media-progress').textContent, '更新至第 29 集');
+    assert.equal(view.host.querySelector('.media-progress').textContent, '官方更至 29 集');
 
     view.state.media = { ...media, category: 'anime' };
     await nextTick();
