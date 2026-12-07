@@ -1411,7 +1411,7 @@ export class QuarkGateway {
         isHls: source.isHls,
         delivery: source.delivery,
         url: streamUrl,
-        ...(source.isHls && source.delivery === 'direct' ? { proxyUrl: `${streamUrl}?delivery=proxy` } : {})
+        ...(source.delivery === 'direct' && source.resolution !== 'original' ? { proxyUrl: `${streamUrl}?delivery=proxy` } : {})
       };
     });
 

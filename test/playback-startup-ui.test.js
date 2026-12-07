@@ -128,3 +128,97 @@ test('iPhone pre-reads the selected direct stream without playing unverified aud
     Object.defineProperties(proto, descriptors);
   }
 });
+
+test('iPhone 4K 直连断流先自动无感续连，再次失败自动切同画质 4K 中转，仍失败才报错并提供换画质', async t => {
+  const episodes = [{ fid: 'e1', episodeNumber: 1, episodeTitle: '第 1 集', fileName: 'E1.mp4', duration: 2400 }];
+  const media = { id: 'series', quarkFid: 'folder', title: '测试剧', category: 'tv' };
+  let prepareRound = 0;
+  const makePrepared = round => ({
+    episode: episodes[0],
+    sources: [
+      { id: `s4k-${round}`, label: '4K', resolution: '4k', width: 3840, height: 2160, url: `/api/player/sessions/session/streams/s4k-${round}`, proxyUrl: `/api/player/sessions/session/streams/s4k-${round}?delivery=proxy`, mimeType: 'application/vnd.apple.mpegurl', delivery: 'direct', isHls: true },
+      { id: `s1080-${round}`, label: '超高清', resolution: 'super', width: 1920, height: 1080, url: `/api/player/sessions/session/streams/s1080-${round}`, proxyUrl: `/api/player/sessions/session/streams/s1080-${round}?delivery=proxy`, mimeType: 'application/vnd.apple.mpegurl', delivery: 'direct', isHls: true }
+    ],
+    audioTracks: [], subtitles: []
+  });
+  localStorage.setItem('misty_rain_player_quality', '4k');
+  localStorage.setItem('misty_rain_player_delivery', 'direct');
+  let metadata = 4, paused = true, currentError = null;
+  const sourceAssignments = [];
+  const proto = HTMLMediaElement.prototype;
+  const srcDesc = Object.getOwnPropertyDescriptor(proto, 'src');
+  const descriptors = Object.fromEntries(['src', 'readyState', 'paused', 'error', 'duration'].map(key => [key, Object.getOwnPropertyDescriptor(proto, key)]));
+  Object.defineProperties(proto, {
+    src: { ...srcDesc, set(value) { sourceAssignments.push(value); srcDesc.set.call(this, value); } },
+    readyState: { configurable: true, get: () => metadata },
+    paused: { configurable: true, get: () => paused },
+    error: { configurable: true, get: () => currentError },
+    duration: { configurable: true, get: () => 2400 }
+  });
+  t.mock.method(proto, 'canPlayType', () => 'maybe');
+  t.mock.method(proto, 'load', () => {});
+  t.mock.method(proto, 'pause', () => { paused = true; });
+  t.mock.method(proto, 'play', async () => { paused = false; });
+  const ok = data => Response.json({ code: 0, data });
+  t.mock.method(globalThis, 'fetch', async input => {
+    const pathname = new URL(input, window.location.href).pathname;
+    if (pathname === '/api/official-progress') return ok({ works: [] });
+    if (pathname === '/api/player/sessions') return ok({ sessionId: 'session', episodes });
+    if (pathname.endsWith('/e1/prepare')) return ok(makePrepared(++prepareRound));
+    if (pathname === '/api/playback-history') return ok({});
+    throw new Error('Unexpected request ' + pathname);
+  });
+  const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const prevMediaError = globalThis.MediaError;
+  globalThis.MediaError = { MEDIA_ERR_NETWORK: 2, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
+  const app = createApp({ render: () => h(Player, { isOpen: true, media }) });
+  app.mount('#app');
+  const video = document.querySelector('video');
+  const tracks = Object.assign(new window.EventTarget(), { length: 0 });
+  Object.defineProperty(video, 'audioTracks', { value: tracks });
+  try {
+    await flush();
+    // 手动选 4K 直连后开始播放到 120 秒
+    video.currentTime = 120;
+    video.dispatchEvent(new window.Event('playing'));
+    await flush();
+    // 展开播放设置再点击 4K 画质按钮
+    const settingsBtn = document.querySelector('button[aria-controls="playback-settings"]');
+    assert.ok(settingsBtn, 'expected settings toggle');
+    settingsBtn.click();
+    await flush();
+    const fourK = [...document.querySelectorAll('[aria-label="画质选择"] button')].find(btn => btn.textContent?.includes('4K'));
+    assert.ok(fourK, 'expected 4K quality button');
+    fourK.click();
+    await flush();
+    assert.equal(video.getAttribute('src'), '/api/player/sessions/session/streams/s4k-1');
+
+    // 第一次 4K 直连断流：自动静默刷新并续连新 4K 直连地址，不弹报错页。
+    currentError = { code: 2 };
+    video.dispatchEvent(new window.Event('error'));
+    await flush();
+    assert.equal(prepareRound, 2);
+    assert.equal(video.getAttribute('src'), '/api/player/sessions/session/streams/s4k-2');
+    assert.equal(document.querySelector('.error-state'), null);
+
+    // 第二次 4K 直连又失败：自动切换同画质 4K 中转（proxyUrl），不降画质、不弹报错页。
+    video.dispatchEvent(new window.Event('error'));
+    await flush();
+    assert.equal(video.getAttribute('src'), '/api/player/sessions/session/streams/s4k-2?delivery=proxy');
+    assert.equal(document.querySelector('.error-state'), null);
+
+    // 第三次连 4K 中转也失败：展示错误页，并且仍提供「换个画质试试」按钮。
+    video.dispatchEvent(new window.Event('error'));
+    await flush();
+    assert.ok(document.querySelector('.error-state'));
+    assert.match(document.querySelector('.error-state').textContent, /换个画质试试/);
+  } finally {
+    globalThis.MediaError = prevMediaError;
+    localStorage.clear();
+    app.unmount();
+    for (const [key, desc] of Object.entries(descriptors)) {
+      if (desc) Object.defineProperty(proto, key, desc);
+      else delete proto[key];
+    }
+  }
+});
