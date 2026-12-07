@@ -148,7 +148,7 @@ const {
   clear: clearLibraryOfficialProgress
 } = useLibraryOfficialProgress(
   visibleLibrary,
-  computed(() => authenticated.value && mobileTab.value === 'library' && currentCategory.value === 'tv')
+  computed(() => authenticated.value && mobileTab.value === 'library' && currentCategory.value !== 'movie')
 );
 const pageScroll = new Map<MobileDockTab, number>();
 const embedPlayingMedia = ref<MediaItem | null>(null);
@@ -313,7 +313,7 @@ watch(user, () => {
 const checkLibraryUpdates = async (force = false, notify = false) => {
   if (isCheckingUpdates.value || isApplyingUpdates.value) return;
   isCheckingUpdates.value = true;
-  if (force && currentCategory.value === 'tv') void refreshLibraryOfficialProgress();
+  if (force && currentCategory.value !== 'movie') void refreshLibraryOfficialProgress();
   try {
     const summary = await MediaStore.checkLibraryUpdates(force);
     setLibraryUpdates(summary.items);

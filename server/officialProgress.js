@@ -4,8 +4,16 @@ import { readWebResponseText } from './http.js';
 import { collectEpisodeTitles, discoverOfficialPlatforms, officialPlatformUrl, OfficialPlatformCatalog } from './officialPlatforms.js';
 
 const clean = value => String(value || '').replace(/<[^>]*>/g, '').trim().slice(0, 160);
-const categories = { '动漫': 'anime', '电视剧': 'tv' };
+const categories = { '动漫': 'anime', '电视剧': 'tv', '综艺': 'variety' };
 const upcoming = /预告|预约|即将|花絮|片花|彩蛋|抢先看/;
+const varietyExtra = /加更|先导|特辑|花絮|片花|彩蛋|抢先看|预告|预约|即将|幕后|纯享|直拍|衍生|陪看/;
+const varietyIssueNumber = value => {
+  const title = clean(value);
+  if (!title || varietyExtra.test(title)) return 0;
+  const match = title.match(/(?:^|[\s\-:：])第\s*(\d{1,3})\s*期(?:[上中下])?(?=$|[\s：:（(【\[])/u);
+  const number = Number(match?.[1] || 0);
+  return Number.isInteger(number) && number >= 1 && number <= 500 ? number : 0;
+};
 const labels = value => {
   try { return Object.values(typeof value === 'string' ? JSON.parse(value || '{}') : value || {}).map(tag => clean(tag?.info?.text || tag?.text)).join(' '); }
   catch { return ''; }
@@ -23,8 +31,11 @@ export function parseOfficialProgress(result, keyword, category = 'all') {
     for (const site of info.episodeSites || []) {
       if (site.enName !== 'qq') continue;
       for (const episode of site.episodeInfoList || []) {
-        const number = Number(episode.title), id = String(episode.id || '');
-        if (!/^\d{1,4}$/.test(String(episode.title)) || number < 1 || number > 5000 || !/^[a-zA-Z0-9]{11}$/.test(id)) continue;
+        const id = String(episode.id || '');
+        const number = kind === 'variety'
+          ? varietyIssueNumber(episode.title)
+          : (/^\d{1,4}$/.test(String(episode.title)) ? Number(episode.title) : 0);
+        if (number < 1 || number > 5000 || !/^[a-zA-Z0-9]{11}$/.test(id)) continue;
         if (upcoming.test(`${episode.titleSuffix || ''} ${labels(episode.markLabel)} ${episode.rawTags || ''}`) || String(episode.is_trailer) === '1') continue;
         let url;
         try { url = new URL(episode.url); } catch { continue; }
@@ -35,7 +46,7 @@ export function parseOfficialProgress(result, keyword, category = 'all') {
     const last = episodes.sort((a, b) => b.number - a.number)[0];
     if (!last) continue;
     // totalEpisode includes extras/trailers and is never the released count.
-    const full = Number(labels(info.imgTag).match(/全\s*(\d+)\s*集/)?.[1] || 0);
+    const full = Number(labels(info.imgTag).match(/全\s*(\d+)\s*[集期]/)?.[1] || 0);
     const planned = Number(info.subjectDoc?.videoNum || 0);
     const totalEpisodes = full >= last.number && full <= 5000 ? full
       : Number.isInteger(planned) && planned >= last.number && planned <= 5000 ? planned : undefined;
@@ -49,14 +60,20 @@ export async function confirmOfficialLatest(catalog, work) {
   // A final-episode badge corroborated by that released episode is sufficient.
   if (work.completed) return work;
   const first = await catalog.page(work.id, `cid=${work.id}&detail_page_type=1&req_from=web_vsite&req_from_second_type=&req_type=0`);
+  const isCompletePage = page => (page.module_list_datas || []).flatMap(group => group.module_datas || []).some(module => {
+    const params = module.module_params || {};
+    return params.desk_module_type === 'episode_list' && String(params.is_all_data) === 'true' && String(params.has_next) === 'false';
+  });
   const modules = (first.module_list_datas || []).flatMap(group => group.module_datas || []);
   const tabs = [];
-  let advertised = 0, completePage = false;
+  let advertised = 0;
+  const completePage = isCompletePage(first);
   for (const module of modules) {
     const params = module.module_params || {};
     if (params.desk_module_type !== 'episode_list') continue;
-    advertised = Math.max(advertised, Number(String(params.sub_title || '').match(/更新至\s*(\d+)\s*集/)?.[1] || 0));
-    completePage ||= String(params.is_all_data) === 'true' && String(params.has_next) === 'false';
+    if (work.category !== 'variety') {
+      advertised = Math.max(advertised, Number(String(params.sub_title || '').match(/更新至\s*(\d+)\s*集/)?.[1] || 0));
+    }
     const entries = typeof params.tabs === 'string' ? JSON.parse(params.tabs || '[]') : params.tabs || [];
     if (!Array.isArray(entries) || entries.length > 200) throw new Error('官方分页结构异常');
     for (const tab of entries) {
@@ -66,17 +83,33 @@ export async function confirmOfficialLatest(catalog, work) {
       tabs.push(tab);
     }
   }
-  if (!completePage) throw new Error('官方目录未完整返回');
   let episodes;
+  const parsePage = page => {
+    if (work.category !== 'variety') return parseTencentEpisodes(page, work.id);
+    const found = [];
+    for (const module of (page.module_list_datas || []).flatMap(group => group.module_datas || [])) {
+      for (const item of module.item_data_lists?.item_datas || []) {
+        const info = item.item_params || {};
+        if ((info.cid && info.cid !== work.id) || String(info.is_trailer) === '1' || !/^[a-zA-Z0-9]{11}$/.test(info.vid || '')) continue;
+        const number = varietyIssueNumber(info.title || info.play_title);
+        if (!number) continue;
+        found.push({ number, url: `https://v.qq.com/x/cover/${work.id}/${info.vid}.html` });
+      }
+    }
+    return found;
+  };
   if (tabs.length) {
     tabs.sort((a, b) => b.end - a.end);
     const last = advertised ? tabs.find(tab => tab.begin <= advertised && tab.end >= advertised) || tabs[0] : tabs[0];
-    episodes = parseTencentEpisodes(last.selected ? first : await catalog.page(work.id, last.page_context), work.id);
+    const lastPage = last.selected ? first : await catalog.page(work.id, last.page_context);
+    if (!completePage && (last.selected || !isCompletePage(lastPage))) throw new Error('官方目录未完整返回');
+    episodes = parsePage(lastPage);
     if (!episodes.length) throw new Error('最新分页尚未确认正片');
     // Do not silently downgrade to page one when the latest page is unavailable.
     if (advertised && !episodes.some(episode => episode.number === advertised)) throw new Error('官方更新标记与分集目录暂不一致');
   } else {
-    episodes = parseTencentEpisodes(first, work.id);
+    if (!completePage) throw new Error('官方目录未完整返回');
+    episodes = parsePage(first);
   }
   const latest = episodes.sort((a, b) => b.number - a.number)[0];
   if (!latest) throw new Error('官方最新正片暂未确认');
@@ -141,7 +174,7 @@ export class OfficialProgressService {
         if (batch.some(result => result.status === 'rejected')) confirmationFailed = true;
       }
     };
-    const direct = known.filter(source => isExactWorkTitle(keyword, source.title) && ['tv', 'anime'].includes(source.category)
+    const direct = known.filter(source => isExactWorkTitle(keyword, source.title) && ['tv', 'anime', 'variety'].includes(source.category)
       && (category === 'all' || category === source.category)).map(source => {
       const provider = { qq: 'qq', mango: 'hunantv', iqiyi: 'qiyi', youku: 'youku' }[source.id];
       const work = { ...source, provider, id: source.providerId, latestEpisode: 0, completed: false,
