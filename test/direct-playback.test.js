@@ -93,6 +93,7 @@ test('TV MP4 优先直连，公开数据不包含上游地址或网盘凭证', a
   assert.equal(result.sources[0].delivery, 'direct');
   assert.equal(result.sources[0].isHls, false);
   assert.ok(result.sources[0].url.startsWith('/api/player/sessions/session/streams/'));
+  assert.equal(result.sources[0].proxyUrl, `${result.sources[0].url}?delivery=proxy`);
   assert.doesNotMatch(JSON.stringify(result), /private-cookie|private-token|media\.example|upstreamUrl|requestCookie/);
 });
 

@@ -192,6 +192,11 @@ let nativeAudioObserver: AbortController | undefined;
 let nativeAudioManuallySelected = false;
 let lastPlaybackPosition = 0;
 let lastPlaybackProgressAt = 0;
+let lastBufferedAhead = 0;
+let lastBufferAdvanceAt = 0;
+let stablePlaybackAnchor = -1;
+let directRecoveryStage = 0;
+let directRecoveryActive = false;
 let lastAudibleVolume = Math.max(0.1, Math.min(1, Number(localStorage.getItem('misty_rain_player_volume')) || 1));
 let audioOutputNeedsReset = true;
 let pageWasHidden = false;
@@ -302,14 +307,22 @@ const sources = computed(() => playback.value?.sources || []);
 const selectedSource = computed(() => stereoStream.value?.id === selectedSourceId.value ? stereoStream.value
   : sources.value.find(source => source.id === selectedSourceId.value) || sources.value[0]);
 const sourceAllowsSoundEffects = computed(() => soundEffectAvailable.value && selectedSource.value?.delivery !== 'direct');
-const compatibleSource = computed(() => selectInitialPlaybackSource(
-  sources.value.flatMap(source => {
-    if (source.delivery === 'proxy' && source.resolution !== 'original') return [source];
-    if (source.isHls && source.proxyUrl) return [{ ...source, delivery: 'proxy' as const, url: source.proxyUrl }];
-    return [];
-  }),
-  { mobile: true, respectPreference: false }
-));
+const compatibleSource = computed(() => {
+  const current = selectedSource.value;
+  if (current?.delivery === 'direct') {
+    return selectInitialPlaybackSource(
+      sources.value.flatMap(source => {
+        if (source.delivery === 'proxy' && source.resolution !== 'original') return [source];
+        if (source.proxyUrl) return [{ ...source, delivery: 'proxy' as const, url: source.proxyUrl }];
+        return [];
+      }),
+      { mobile: true, respectPreference: false }
+    );
+  }
+  const lower = sources.value.filter(source => source.id !== current?.id && source.resolution !== 'original'
+    && (!current?.width || !source.width || source.width < current.width));
+  return selectInitialPlaybackSource(lower, { mobile: true, respectPreference: false });
+});
 const audioTracks = computed(() => detectedAudioTracks.value.length
   ? detectedAudioTracks.value
   : (selectedSource.value?.audioTracks || playback.value?.audioTracks || []));
@@ -431,6 +444,11 @@ const stopVideo = (resetAudioOutput = false) => {
   clearBufferingIndicator(false);
   lastPlaybackPosition = 0;
   lastPlaybackProgressAt = 0;
+  lastBufferedAhead = 0;
+  lastBufferAdvanceAt = 0;
+  stablePlaybackAnchor = -1;
+  directRecoveryStage = 0;
+  directRecoveryActive = false;
   sourceAttachSequence += 1;
   playAttemptSequence += 1;
   playbackStarting.value = false;
@@ -747,6 +765,9 @@ const attachSource = async (
   clearBufferingIndicator(false);
   lastPlaybackPosition = resumeAt;
   lastPlaybackProgressAt = Date.now();
+  lastBufferedAhead = 0;
+  lastBufferAdvanceAt = 0;
+  stablePlaybackAnchor = -1;
 
   // Safari/iOS 可直接交给原生视频管线；仅在原生不支持 HLS 的浏览器
   // 懒加载 hls.js，避免 WebClip 不必要地下载并初始化解码器。
@@ -1116,10 +1137,101 @@ const interruptPlayback = (message: string) => {
   announce(message);
 };
 
+const bufferedEndAt = (video: HTMLVideoElement) => {
+  const ranges = video.buffered;
+  if (!ranges?.length) return 0;
+  const position = Number.isFinite(video.currentTime) ? video.currentTime : lastPlaybackPosition;
+  for (let index = 0; index < ranges.length; index += 1) {
+    const start = ranges.start(index);
+    const end = ranges.end(index);
+    if (position >= start - 1 && position <= end + 1) return end;
+  }
+  return ranges.end(ranges.length - 1);
+};
+
+const isHighBitrateSource = (source?: PlaybackSource | null) => Boolean(
+  source && (['4k', '2k', 'dolby_vision', 'original'].includes(source.resolution) || (source.width || 0) > 1920)
+);
+
+const recoverDirectPlayback = async (fallbackMessage: string) => {
+  const current = selectedSource.value;
+  const activeSession = session.value;
+  const episode = currentEpisode.value;
+  const video = videoRef.value;
+  if (directRecoveryActive || !props.isOpen || phase.value !== 'ready' || !navigator.onLine
+    || !current || current.delivery !== 'direct' || !activeSession || !episode) {
+    interruptPlayback(fallbackMessage);
+    return;
+  }
+  const resumeAt = video && Number.isFinite(video.currentTime) && video.currentTime > 0
+    ? video.currentTime : Math.max(interruptionPosition.value, lastPlaybackPosition);
+  interruptionPosition.value = resumeAt;
+
+  // Stage 1: silently refresh the signed direct URL and resume in place.
+  if (directRecoveryStage === 0) {
+    directRecoveryActive = true;
+    directRecoveryStage = 1;
+    const sequence = requestSequence;
+    playbackStarting.value = true;
+    toast.show(`${current.label} 直连波动，正在自动续连…`, '⟳', 2600);
+    try {
+      const refreshed = await QuarkStreamService.prepareEpisode(activeSession.sessionId, episode.fid, { nativeHls: nativeHlsSupported });
+      if (sequence !== requestSequence || !props.isOpen || phase.value !== 'ready' || currentEpisode.value?.fid !== episode.fid) return;
+      playback.value = refreshed;
+      const nextDirect = refreshed.sources.find(source => source.resolution === current.resolution && source.delivery === 'direct');
+      if (nextDirect) {
+        selectedSourceId.value = nextDirect.id;
+        directRecoveryActive = false;
+        await attachSource(nextDirect, resumeAt, true, false, false);
+        return;
+      }
+      const nextProxy = refreshed.sources.find(source => source.resolution === current.resolution && source.delivery === 'proxy');
+      if (nextProxy) {
+        directRecoveryStage = 2;
+        selectedSourceId.value = nextProxy.id;
+        toast.show(`直连暂不可用，已自动切换 ${nextProxy.label} 中转续播`, '✓', 3200);
+        directRecoveryActive = false;
+        await attachSource(nextProxy, resumeAt, true, false, false);
+        return;
+      }
+    } catch {
+      // Fall through to same-resolution proxy fallback or error screen.
+    } finally {
+      directRecoveryActive = false;
+    }
+  }
+
+  // Stage 2: switch to same-resolution server proxy (keeps 4K quality with TV UA + auto-refresh).
+  const latestSource = selectedSource.value || current;
+  if (directRecoveryStage === 1 && latestSource.delivery === 'direct' && latestSource.proxyUrl && props.isOpen && phase.value === 'ready') {
+    directRecoveryActive = true;
+    directRecoveryStage = 2;
+    const proxySource: PlaybackSource = { ...latestSource, delivery: 'proxy', url: latestSource.proxyUrl };
+    if (playback.value) {
+      playback.value = {
+        ...playback.value,
+        sources: playback.value.sources.map(item => item.id === latestSource.id ? proxySource : item)
+      };
+    }
+    selectedSourceId.value = proxySource.id;
+    toast.show(`直连不稳定，已自动切换 ${latestSource.label} 中转续播`, '✓', 3200);
+    try {
+      await attachSource(proxySource, resumeAt, true, false, false);
+      return;
+    } catch {
+      // Fall through to interruption UI below.
+    } finally {
+      directRecoveryActive = false;
+    }
+  }
+
+  interruptPlayback(fallbackMessage);
+};
+
 const monitorPlayback = () => {
   const video = videoRef.value;
   const active = Boolean(props.isOpen && phase.value === 'ready' && video && !video.ended
-    && document.visibilityState === 'visible' && !manualPlayRequired.value
+    && document.visibilityState === 'visible' && !manualPlayRequired.value && !directRecoveryActive
     && (!video.paused || playbackStarting.value));
   if (!active || !video) {
     lastPlaybackProgressAt = Date.now();
@@ -1129,16 +1241,35 @@ const monitorPlayback = () => {
   if (Math.abs(video.currentTime - lastPlaybackPosition) > .05) {
     lastPlaybackPosition = video.currentTime;
     lastPlaybackProgressAt = now;
+    lastBufferedAhead = bufferedEndAt(video);
+    lastBufferAdvanceAt = now;
+    if (stablePlaybackAnchor < 0) stablePlaybackAnchor = video.currentTime;
+    else if (Math.abs(video.currentTime - stablePlaybackAnchor) >= 5) directRecoveryStage = 0;
     interruptionPosition.value = video.currentTime;
     clearBufferingIndicator();
     return;
   }
   if (!lastPlaybackProgressAt) lastPlaybackProgressAt = now;
-  const health = playbackHealth({ active, elapsedMs: now - lastPlaybackProgressAt });
+  const bufferedEnd = bufferedEndAt(video);
+  if (bufferedEnd > lastBufferedAhead + .1) {
+    lastBufferedAhead = bufferedEnd;
+    lastBufferAdvanceAt = now;
+  }
+  const health = playbackHealth({
+    active,
+    elapsedMs: now - lastPlaybackProgressAt,
+    highBitrate: isHighBitrateSource(selectedSource.value),
+    bufferAdvancing: lastBufferAdvanceAt > 0 && now - lastBufferAdvanceAt < 15_000
+  });
   if (health === 'interrupted') {
-    interruptPlayback(navigator.onLine
+    const message = navigator.onLine
       ? '播放已中断，请重新连接，继续从当前进度播放'
-      : '网络已断开，请恢复网络后重新连接');
+      : '网络已断开，请恢复网络后重新连接';
+    if (navigator.onLine && selectedSource.value?.delivery === 'direct') {
+      void recoverDirectPlayback(message);
+    } else {
+      interruptPlayback(message);
+    }
     return;
   }
   if (health === 'buffering' || health === 'stalled') playbackStarting.value = true;
@@ -1151,7 +1282,7 @@ const monitorPlayback = () => {
 
 const handleVideoError = () => {
   if (phase.value !== 'ready') return;
-  if (speculativeSourceSequence === sourceAttachSequence) return;
+  if (speculativeSourceSequence === sourceAttachSequence || directRecoveryActive) return;
   if (stereoStream.value && videoRef.value?.error) {
     const original = sources.value.find(source => source.id === stereoStream.value?.id);
     stereoStream.value = null;
@@ -1166,9 +1297,14 @@ const handleVideoError = () => {
     interruptPlayback('当前设备不支持此原画格式，请在播放设置中选择其他画质');
     return;
   }
-  interruptPlayback(videoRef.value?.error?.code === MediaError.MEDIA_ERR_NETWORK
+  const message = videoRef.value?.error?.code === MediaError.MEDIA_ERR_NETWORK
     ? '视频连接中断，请检查网络后重新连接'
-    : '当前视频无法继续播放，请重新连接后重试');
+    : '当前视频无法继续播放，请重新连接后重试';
+  if (navigator.onLine && selectedSource.value?.delivery === 'direct') {
+    void recoverDirectPlayback(message);
+    return;
+  }
+  interruptPlayback(message);
 };
 
 const startPlaybackFromPrompt = () => {
@@ -1317,6 +1453,8 @@ const changeQuality = async (source: PlaybackSource) => {
   const video = videoRef.value;
   const resumeAt = video?.currentTime || 0;
   const shouldPlay = playbackStarting.value || Boolean(video && !video.paused);
+  directRecoveryStage = 0;
+  directRecoveryActive = false;
   selectedSourceId.value = source.id;
   compatibleAudioError.value = '';
   if (!source.audioCompatibility) {
@@ -1652,7 +1790,7 @@ defineExpose({ retry, dismissLayer });
                   {{ interruptionPosition > 0 ? '重新连接并续播' : '重新连接' }}
                 </button>
                 <button
-                  v-if="phase === 'error' && selectedSource?.delivery === 'direct' && compatibleSource"
+                  v-if="phase === 'error' && compatibleSource"
                   type="button" class="secondary-button" @click="useCompatibleSource"
                 >
                   换个画质试试

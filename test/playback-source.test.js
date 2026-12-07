@@ -7,6 +7,8 @@ import { JSDOM } from 'jsdom';
 const { code } = await transform(fs.readFileSync('src/services/playbackSource.ts', 'utf8'), { loader: 'ts', format: 'esm' });
 const { configureVideoRequest, describeNativeAudioTracks, enableOnlyAudioTrack, findStereoAudioTrack,
   playbackSourceLabel, selectInitialPlaybackSource } = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+const { code: healthCode } = await transform(fs.readFileSync('src/services/playbackHealth.ts', 'utf8'), { loader: 'ts', format: 'esm' });
+const { playbackHealth } = await import(`data:text/javascript;base64,${Buffer.from(healthCode).toString('base64')}`);
 const direct = { id: 'dv', resolution: 'dolby_vision', label: '4K', width: 3840, height: 2160, delivery: 'direct', isHls: false };
 const hls4k = { ...direct, id: 'hls4k', resolution: '4k', delivery: 'proxy', isHls: true };
 const compatible = { ...hls4k, id: 'super', resolution: 'super', label: '超高清', width: 1440, height: 810 };
@@ -130,4 +132,12 @@ test('iPhone 直连未通过检查时只切换到同画质且已确认的兼容�
   calls.length = 0;
   assert.equal((await pick(fallback)).url, source.url + '?audio=stereo');
   assert.deepEqual(calls, [source.url + '/stereo']);
+});
+
+test('高码率与缓冲持续推进时放宽断流超时，避免 4K 缓冲途中误判中断', () => {
+  assert.equal(playbackHealth({ active: true, elapsedMs: 20_000 }), 'interrupted');
+  assert.equal(playbackHealth({ active: true, elapsedMs: 25_000, highBitrate: true, bufferAdvancing: false }), 'stalled');
+  assert.equal(playbackHealth({ active: true, elapsedMs: 30_000, highBitrate: true, bufferAdvancing: false }), 'interrupted');
+  assert.equal(playbackHealth({ active: true, elapsedMs: 40_000, highBitrate: true, bufferAdvancing: true }), 'stalled');
+  assert.equal(playbackHealth({ active: true, elapsedMs: 45_000, highBitrate: true, bufferAdvancing: true }), 'interrupted');
 });
