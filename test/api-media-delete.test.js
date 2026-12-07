@@ -109,3 +109,19 @@ test('未登录不能读取维护状态', async () => {
   await handleApiRequest({ method: 'GET', url: '/api/library-maintenance', headers: { host: 'localhost' } }, response, context);
   assert.equal(response.statusCode, 401);
 });
+
+test('立即补集巡检校验同源且仅针对当前登录用户触发', async () => {
+  const calls = [];
+  const context = createContext(calls);
+  context.libraryMaintenance = {
+    triggerUser: user => {
+      calls.push(['triggerUser', user.username]);
+      return { started: true, status: { enabled: true, running: true, items: [] } };
+    }
+  };
+  const response = createResponse();
+  await handleApiRequest({ method: 'POST', url: '/api/library-maintenance/run', headers: { host: 'localhost' } }, response, context);
+  assert.equal(response.statusCode, 200);
+  assert.equal(JSON.parse(response.body).data.running, true);
+  assert.deepEqual(calls, [['assertSameOrigin'], ['triggerUser', 'admin']]);
+});

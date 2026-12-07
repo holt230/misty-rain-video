@@ -60,14 +60,14 @@ test('片库电视剧/动漫/综艺卡片展示紧凑官方进度，消除重复
   try {
     await nextTick();
     assert.equal(view.host.querySelector('.stub-badge').textContent, '已存 8 集');
-    assert.equal(view.host.querySelector('.media-progress').textContent, '官方 12/30 集');
+    assert.equal(view.host.querySelector('.media-progress').textContent, '官方更至 12/30 集');
     assert.match(view.host.querySelector('.resume-label').textContent, /续看第 5 集/);
 
     // 片库已追平官方最新集时，不再重复展示集数。
     view.state.media = { ...media, localEpisodeCount: 12, localEpisodeNumbers: Array.from({ length: 12 }, (_, i) => i + 1) };
     await nextTick();
     assert.equal(view.host.querySelector('.stub-badge').textContent, '已存 12 集');
-    assert.equal(view.host.querySelector('.media-progress').textContent, '已同步 · 共 30 集');
+    assert.equal(view.host.querySelector('.media-progress').textContent, '已是最新 · 共 30 集');
 
     // 最新集等于总集数但平台未标完结（如爱奇艺 27/27）时，不重复写“更新至 27 · 全 27”。
     view.state.officialProgress = { ...view.state.officialProgress, latestEpisode: 27, totalEpisodes: 27, completed: false };
@@ -87,18 +87,18 @@ test('片库电视剧/动漫/综艺卡片展示紧凑官方进度，消除重复
     view.state.officialProgress = { id: 'qq:2', title: '仙逆', category: 'anime', year: '2023', latestEpisode: 170, totalEpisodes: 180, completed: false, platform: '腾讯视频', sourceUrl: 'https://v.qq.com/x/cover/a/b.html' };
     await nextTick();
     assert.equal(view.host.querySelector('.stub-badge').textContent, '已存 8 集');
-    assert.equal(view.host.querySelector('.media-progress').textContent, '官方 170/180 集');
+    assert.equal(view.host.querySelector('.media-progress').textContent, '官方更至 170/180 集');
 
-    // 综艺按「期」展示官方更新进度；已存满 1..latestEpisode 时显示已同步。
+    // 综艺按「期」展示官方更新进度；已存满 1..latestEpisode 时显示已是最新。
     view.state.media = { ...media, id: 'var-1', title: '日落时分说爱你 第2季', category: 'variety', localEpisodeCount: 2, localEpisodeNumbers: [1, 2] };
     view.state.officialProgress = { id: 'qq:3', title: '日落时分说爱你 第2季', category: 'variety', year: '2026', latestEpisode: 4, totalEpisodes: 10, completed: false, platform: '腾讯视频', sourceUrl: 'https://v.qq.com/x/cover/a/b.html' };
     await nextTick();
     assert.equal(view.host.querySelector('.stub-badge').textContent, '已存 2 期');
-    assert.equal(view.host.querySelector('.media-progress').textContent, '官方 4/10 期');
+    assert.equal(view.host.querySelector('.media-progress').textContent, '官方更至 4/10 期');
 
     view.state.media = { ...view.state.media, localEpisodeCount: 4, localEpisodeNumbers: [1, 2, 3, 4] };
     await nextTick();
-    assert.equal(view.host.querySelector('.media-progress').textContent, '已同步 · 共 10 期');
+    assert.equal(view.host.querySelector('.media-progress').textContent, '已是最新 · 共 10 期');
 
     view.state.officialProgress = { ...view.state.officialProgress, latestEpisode: 10, totalEpisodes: 10, completed: true };
     await nextTick();
