@@ -14,7 +14,6 @@ import { archiveBytes, type ArchiveBatchJob, type ArchiveBatchPreview } from '..
 import { episodeRangeLabel } from '../../services/resourceCompleteness';
 import { useDialog } from '../../composables/useDialog';
 import { sourceColor, type SourceColor } from '../../../server/sourceColor.js';
-import { sameWorkEdition } from '../../../server/searchTitles.js';
 
 const props = defineProps<{
   isOpen: boolean;
@@ -101,6 +100,14 @@ const colorLabels: Record<SourceColor, string> = {
 };
 const targetTitle = computed(() => searchIntent(props.searchKeyword || props.media?.title || '').title);
 const soleResult = computed(() => rankedQuarkResources.value.length === 1);
+const officialProgressHeading = computed(() => {
+  const work = props.officialProgress;
+  if (!work) return '';
+  if (work.completed) return `官方已完结 · 全 ${work.latestEpisode} 集`;
+  return work.totalEpisodes && work.totalEpisodes >= work.latestEpisode
+    ? `官方更新至第 ${work.latestEpisode} 集 · 共 ${work.totalEpisodes} 集`
+    : `官方更新至第 ${work.latestEpisode} 集`;
+});
 const officialAvailability = computed(() => {
   const latest = props.officialProgress?.latestEpisode;
   if (!latest || searchBusy.value) return '';
@@ -127,11 +134,6 @@ const filteredResources = computed(() => {
   return [...resources].sort((left, right) => (right.verification?.latestEpisode ?? right.latestEpisode ?? resourceEpisode(right.title)) - (left.verification?.latestEpisode ?? left.latestEpisode ?? resourceEpisode(left.title)));
 });
 const visibleResources = computed(() => filteredResources.value.slice(0, visibleCount.value));
-const officialWatch = computed(() => {
-  const work = props.officialProgress;
-  if (!work || props.searchNeedsAuth || rankedQuarkResources.value.length || !sameWorkEdition(work.title, targetTitle.value)) return;
-  if (work.latestEpisode > 0 && work.sourceUrl.startsWith('https://')) return work;
-});
 const emptyFeedback = computed(() => {
   if (resultFilter.value !== 'all' && rankedQuarkResources.value.length) return { title: '当前筛选没有结果', detail: '', action: 'clear' };
   if (props.searchNeedsAuth) return { title: '需要连接夸克网盘', detail: '连接后才能检查分享里的视频。', action: 'auth' };
@@ -319,7 +321,10 @@ useDialog(dialogRef, () => props.isOpen && !props.inline, requestBack);
 
       <section v-if="!detailResource && !savedMedia && officialProgress && !searchBusy && !['movie', 'variety'].includes(searchCategory || '')" class="official-progress" aria-label="官方更新进度" aria-live="polite">
         <template v-if="officialProgress">
-          <div class="official-progress-top"><strong>{{ officialProgress.completed ? `官方已完结 · 全 ${officialProgress.latestEpisode} 集` : `官方更新至第 ${officialProgress.latestEpisode} 集` }}</strong><span v-if="officialWatch">{{ officialProgress.platform }}</span><a v-else :href="officialProgress.sourceUrl" target="_blank" rel="noopener noreferrer">{{ officialProgress.platform }}</a></div>
+          <div class="official-progress-top">
+            <strong>{{ officialProgressHeading }}</strong>
+            <span>{{ officialProgress.platform }}</span>
+          </div>
           <p v-if="officialAvailability && !batchPreview" class="official-availability">{{ officialAvailability }}</p>
         </template>
       </section>
@@ -421,7 +426,7 @@ useDialog(dialogRef, () => props.isOpen && !props.inline, requestBack);
                   <div v-if="batchPreview?.resourceId === res.id" class="archive-batch-plan" role="status">
                     <strong v-if="batchPreview.plan.plannedEpisodes.length">{{ batchPreview.plan.canStart ? '计划补齐' : '本次找到' }}{{ episodeRangeLabel(batchPreview.plan.plannedEpisodes) }} · 共 {{ batchPreview.plan.plannedEpisodes.length }} 集</strong>
                     <strong v-else>片库已有 {{ batchPreview.plan.existingEpisodes.length }} 集</strong>
-                    <span>{{ batchPreview.plan.officialPlatform || '播出平台' }}已更新至第 {{ batchPreview.plan.officialLatest }} 集。片库已有 {{ batchPreview.plan.existingEpisodes.length }} 集。</span>
+                    <span>{{ batchPreview.plan.officialPlatform || '播出平台' }}已更新至第 {{ batchPreview.plan.officialLatest }} 集<template v-if="officialProgress?.totalEpisodes && officialProgress.totalEpisodes >= batchPreview.plan.officialLatest">（共 {{ officialProgress.totalEpisodes }} 集）</template>。片库已有 {{ batchPreview.plan.existingEpisodes.length }} 集。</span>
                     <span v-if="batchPreview.plan.missingEpisodes.length">{{ batchPreview.plan.searchIncomplete ? '尚未核对到' : '查完后仍未找到' }}{{ episodeRangeLabel(batchPreview.plan.missingEpisodes) }}。</span>
                     <span v-if="batchPreview.plan.canStart">建议预留约 {{ archiveBytes(batchPreview.plan.recommendedFreeBytes) }} 网盘空间，当前可用 {{ batchPreview.plan.freeBytes == null ? '未确认' : archiveBytes(batchPreview.plan.freeBytes) }}。</span>
                     <span v-if="batchPreview.plan.canStart && batchPreview.plan.totalArchiveBytes">补齐后可在片库观看，临时文件会进入回收站。</span>
@@ -452,7 +457,6 @@ useDialog(dialogRef, () => props.isOpen && !props.inline, requestBack);
           <div v-else class="empty-notice" :role="searchError ? 'alert' : 'status'">
             <strong>{{ emptyFeedback.title }}</strong>
             <p v-if="emptyFeedback.detail">{{ emptyFeedback.detail }}</p>
-            <a v-if="officialWatch" class="official-watch" :href="officialWatch.sourceUrl" target="_blank" rel="noopener noreferrer">去{{ officialWatch.platform }}看第 {{ officialWatch.latestEpisode }} 集 ↗</a>
             <button v-if="emptyFeedback.action === 'auth'" type="button" class="retry-search-button" @click="emit('open-auth-settings')">连接网盘</button>
             <button v-else-if="emptyFeedback.action === 'retry'" type="button" class="retry-search-button" :disabled="isSaving" @click="emit('retry-search')">
               <RefreshCw aria-hidden="true" />
@@ -512,7 +516,8 @@ useDialog(dialogRef, () => props.isOpen && !props.inline, requestBack);
 .result-summary strong { color: var(--text-primary); font-size: .92rem; }
 .official-progress { margin: 16px 24px 0; padding: 14px 16px; border: 0; border-radius: 16px; background: var(--surface-1); flex-shrink: 0; }
 .official-progress-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.official-progress strong { font-size: .86rem; }.official-progress a { color: var(--text-secondary); font-size: .75rem; text-decoration: none; }
+.official-progress strong { font-size: .86rem; }
+.official-progress-top > span { color: var(--text-secondary); font-size: .75rem; }
 .official-progress p { color: var(--text-tertiary); font-size: .75rem; line-height: 1.6; }.official-progress-top + p { margin-top: 5px; }
 .official-progress .official-availability { margin-top: 6px; color: var(--text-secondary); }
 .result-filters { display: flex; align-items: center; gap: 6px; padding: 6px 24px 12px; overflow-x: auto; flex-shrink: 0; }
@@ -550,7 +555,6 @@ useDialog(dialogRef, () => props.isOpen && !props.inline, requestBack);
 .empty-notice { padding: 40px 16px; color: var(--text-secondary); text-align: center; font-size: .9rem; }
 .empty-notice > strong { display: block; color: var(--text-primary); font-weight: 650; }
 .empty-notice > p { margin: 8px auto 0; max-width: 28em; line-height: 1.6; }
-.official-watch { display: inline-flex; align-items: center; min-height: 44px; margin: 12px 4px 0; padding: 0 16px; border-radius: var(--cinema-radius-control); background: var(--liquid-accent); color: #201b14; font-weight: 600; text-decoration: none; }
 .retry-search-button, .load-more-button { display: inline-flex; min-height: 46px; align-items: center; justify-content: center; gap: 7px; margin-top: 16px; padding: 0 18px; border: 0; border-radius: var(--cinema-radius-control); color: var(--liquid-accent); background: transparent; font-size: .84rem; }
 .retry-search-button svg { width: 17px; height: 17px; }
 .load-more-button { width: 100%; margin-top: 0; }

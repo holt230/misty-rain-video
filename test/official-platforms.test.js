@@ -63,10 +63,10 @@ test('三个官方域名和已知路径严格限制，腾讯转跳只解码不�
 
 test('优酷已完结电视剧核对38集正片；长篇动漫分页仍用167而非总数169或预告168', () => {
   const tv = parseYoukuProgress(html(fixture.youku), candidate('暗河传'), '暗河传');
-  assert.equal(tv.latestEpisode, 38); assert.equal(tv.completed, true); assert.equal(tv.platform, '优酷');
+  assert.equal(tv.latestEpisode, 38); assert.equal(tv.totalEpisodes, 38); assert.equal(tv.completed, true); assert.equal(tv.platform, '优酷');
   assert.match(tv.sourceUrl, /XNjUwNTgxMjEyOA==/);
   const anime = parseYoukuProgress(html(fixture.youkuAnime), candidate('师兄啊师兄'), '师兄啊师兄');
-  assert.equal(anime.latestEpisode, 167); assert.equal(anime.completed, false);
+  assert.equal(anime.latestEpisode, 167); assert.equal(anime.totalEpisodes, 169); assert.equal(anime.completed, false);
   const changed = structuredClone(fixture.youkuAnime); changed.moduleList[0].components[0].subtitle = '更新至168/169话';
   assert.throws(() => parseYoukuProgress(html(changed), candidate('师兄啊师兄'), '师兄啊师兄'));
 });
@@ -103,6 +103,7 @@ test('优酷专辑链接跳转后，谷雨的全30集排期不等于已更新集
   const progress = await service.lookup('谷雨', { category: 'tv', known });
   assert.equal(progress.status, 'confirmed');
   assert.equal(progress.works[0].latestEpisode, 26);
+  assert.equal(progress.works[0].totalEpisodes, 30);
   assert.equal(progress.works[0].completed, false);
   assert.match(progress.works[0].sourceUrl, new RegExp(lastId));
   page.moduleList[0].components[0].itemList.shift();
@@ -114,11 +115,12 @@ test('优酷专辑链接跳转后，谷雨的全30集排期不等于已更新集
 test('爱奇艺正片ID与专辑相互核对；动漫99集不使用计划104集或预告列表', () => {
   assert.equal(iqiyiVideoId(candidate('唐朝诡事录').url), String(fixture.iqiyiInfo.data.tvId));
   const tv = parseIqiyiWork(fixture.iqiyiInfo, candidate('唐朝诡事录'), '唐朝诡事录');
-  assert.equal(parseIqiyiProgress(fixture.iqiyiList, tv).latestEpisode, 36);
+  const tvProgress = parseIqiyiProgress(fixture.iqiyiList, tv);
+  assert.equal(tvProgress.latestEpisode, 36); assert.equal(tvProgress.totalEpisodes, 36);
   const anime = parseIqiyiWork(fixture.iqiyiAnimeInfo, candidate('大主宰年番'), '大主宰年番');
   assert.equal(anime.year, '2023'); // Discovery incorrectly labels this as 2022.
   const latest = parseIqiyiProgress(fixture.iqiyiAnimeList, anime);
-  assert.equal(latest.latestEpisode, 99); assert.equal(latest.completed, false);
+  assert.equal(latest.latestEpisode, 99); assert.equal(latest.totalEpisodes, 104); assert.equal(latest.completed, false);
   const firstPage = { ...fixture.iqiyiAnimeList, data: { ...fixture.iqiyiAnimeList.data, epsodelist: [] } };
   assert.throws(() => parseIqiyiProgress(firstPage, anime));
 });
@@ -136,7 +138,7 @@ test('芒果官方更新32集必须在末页存在正片，彩蛋与预告不能
   const work = parseMangoWork(fixture.mangoInfo, candidate('国色芳华'), '国色芳华');
   assert.throws(() => parseMangoProgress(fixture.mangoFirst, work));
   const progress = parseMangoProgress(fixture.mangoLast, work);
-  assert.equal(progress.latestEpisode, 32); assert.equal(progress.completed, true); assert.equal(progress.platform, '芒果TV');
+  assert.equal(progress.latestEpisode, 32); assert.equal(progress.totalEpisodes, 32); assert.equal(progress.completed, true); assert.equal(progress.platform, '芒果TV');
   for (const mutate of [d => d.data.list.find(e => e.t1 === '32').isIntact = '0',
     d => d.data.list.find(e => e.t1 === '32').clip_id = 'other', d => d.data.info.title = '其他影片',
     d => d.data.list.find(e => e.t1 === '32').url = 'https://evil.example/video.html']) {

@@ -320,6 +320,13 @@ const audioChannelLabel = computed(() => selectedSource.value?.singleStereo ? '�
   : audioTrackChannelLabel(detectedAudioTracks.value[selectedAudioIndex.value]?.channels || ''));
 const selectedSoundEffect = computed(() => soundEffectOptions.find(option => option.value === soundEffectMode.value));
 const libraryCoverage = computed(() => playbackCoverage(episodes.value, props.media?.category, officialWork.value?.latestEpisode));
+const officialProgressLine = computed(() => {
+  const work = officialWork.value;
+  if (!work) return '';
+  if (work.completed) return `官方已完结 · 全 ${work.latestEpisode} 集 · ${work.platform}`;
+  const total = work.totalEpisodes && work.totalEpisodes >= work.latestEpisode ? ` · 共 ${work.totalEpisodes} 集` : '';
+  return `已更新至第 ${work.latestEpisode} 集${total} · ${work.platform}`;
+});
 const episodeStatus = computed(() => {
   const episode = currentEpisode.value;
   if (!episode) return episodes.value.length ? `片库 ${libraryCoverage.value.count} 集` : '';
@@ -1877,7 +1884,7 @@ defineExpose({ retry, dismissLayer });
         <aside v-if="episodes.length" ref="episodePanelRef" class="episode-panel" :class="{ 'sheet-open': episodeSheetOpen }" :role="episodeSheetOpen ? 'dialog' : undefined" :aria-modal="episodeSheetOpen || undefined" aria-label="选集">
           <div class="episode-coverage" role="status" aria-live="polite">
             <strong>{{ libraryCoverage.summary }}</strong>
-            <span v-if="officialWork && libraryCoverage.missing.length">已更新至第 {{ officialWork.latestEpisode }} 集 · {{ officialWork.platform }}</span>
+            <span v-if="officialProgressLine">{{ officialProgressLine }}</span>
             <span v-if="libraryCoverage.missingLabel">{{ libraryCoverage.missingLabel }}</span>
             <button v-if="media?.category === 'tv' && libraryCoverage.missingLabel" type="button" class="episode-coverage-action" @click="emit('re-search', media)">补齐缺少的剧集</button>
           </div>

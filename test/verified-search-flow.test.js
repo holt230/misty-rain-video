@@ -11,13 +11,14 @@ const file = n => ({fid:'e'+n,name:`第${n}集.mp4`,isVideo:true,episodeNumber:n
 const details = nums => ({title:'斗破苍穹年番',videoCount:nums.length,entries:nums.map(file)});
 const options = extra => ({title:'斗破苍穹',category:'anime',signal:new AbortController().signal,progress(){},...extra});
 
-test('真实混写目录按完整片名核对，TG与网页索引均保留1至12集而不放过匿名或错片目录',async()=>{
+test('可信渠道的反审核混写与缩写目录按目录结构和正片视频核对，仍拒绝错年、错季、未知来源、合集与预告',async()=>{
  for(const sample of [
   {title:'古乐风华录',root:'G-古-乐-F-化-路（4K）',source:'erxiaopan'},
   {title:'古乐风华录',root:'GULE蜂花路',source:'erxiaopan'},
   {title:'古乐风华录',root:'G）古丨Y丨风丨H丨录（2026）',source:'Quark_Movies'},
   {title:'古乐风华录',root:'G古乐FHLU',source:'Quark_Movies'},
-  {title:'春色满园',root:'C-春-S-满-Y（2026）',source:'Quark_Movies'}
+  {title:'春色满园',root:'C-春-S-满-Y（2026）',source:'Quark_Movies'},
+  {title:'古乐风华录',root:'GUF',source:'Quark_Movies'}
  ]){
   const row={...resource,title:`${sample.title} (2026) 更新12集`,workTitle:sample.title,category:'tv',year:'2026',source:sample.source};
   const files=Array.from({length:12},(_,i)=>({...file(i+1),name:`E${i+1}.mp4`,ancestorFids:['root'],identityTag:`proof-${i+1}`}));
@@ -29,33 +30,39 @@ test('真实混写目录按完整片名核对，TG与网页索引均保留1至12
   assert.deepEqual(hit.verification.fileChecks,files.map(f=>f.identityTag));
   const partial=(await check(sample.root,{},files.slice(0,11))).resources[0];
   assert.equal(partial.verification.complete,false);
-  for(const bad of [await check('GUF'),await check('鼓.了.风.华'),await check('Gu乐.風.化十Lu (2026)'),
+  for(const bad of [await check(`${sample.root} 合集`),
    await check(sample.root,{year:'2025'}),await check(sample.root,{source:'unknown'}),await check(sample.root,{workTitle:'另一部剧'}),
    await check(sample.root,{},files.map(f=>({...f,name:'E01 预告.mp4'}))),
+   await check(sample.root,{},files.map(f=>({...f,duration:60}))),
    await check(sample.root,{},files.map(f=>({...f,seasonNumber:2})))])assert.deepEqual(bad.resources,[]);
  }
 });
 
-test('电视剧混写只容许一处已知拼写变化，且必须由完整片名和至少三个原字印证', async () => {
- const check = async (title, root, extra = {}) => {
+test('电视剧反审核混淆目录（如多喜一家人）按单剧结构与正片视频核对，仍拦截外传、错季、错年、非可信源与多剧合集', async () => {
+ const check = async (title, root, extra = {}, fileExtra = {}) => {
   const row = { ...resource, title, workTitle: title, category: 'tv', year: '2026', source: 'Quark_Movies', ...extra };
   const result = await verifySearchResults([row], options({
-   title, category: 'tv', year: '2026', officialLatest: 2,
-   inspect: async () => ({ title: root, videoCount: 2, entries: [file(1), file(2)] })
+   title, category: 'tv', year: '2026', officialLatest: 28,
+   inspect: async () => ({ title: root, videoCount: 2, entries: [
+    { fid: 'root', name: root, isDirectory: true },
+    { ...file(1), ancestorFids: ['root'], duration: 2774, ...fileExtra },
+    { ...file(2), ancestorFids: ['root'], duration: 2774, ...fileExtra }
+   ] })
   }));
   return result.resources[0]?.verification?.requiredEpisodes || [];
  };
- assert.deepEqual(await check('多喜一家人', 'D多X一JIAJIA人 (2026)'), [1, 2]);
+ for (const root of ['D多X一JIAJIA人 (2026)', 'YIJIAREN-5', '夕夕夕', 'DUOXI', 'Du傻比o.Xi夸克.①.宀审核豸.亻 (2026)']) {
+  assert.deepEqual(await check('多喜一家人', root), [1, 2], root);
+ }
  assert.deepEqual(await check('此刻的生活', 'C此刻的SHENGHO'), [1, 2]);
  assert.deepEqual(await check('风中的烟火', '风中的YANHO'), [1, 2]);
- for (const root of ['C此刻的SHENGHE', 'C此刻的SHENGSHENGHO', 'C此克的SHENGHO',
-  'C此刻的SHENGHO 外传', 'C此刻的SHENGHO 第二季', 'CIKEDE', 'C此刻的SHENGHO (2025)']) {
+ for (const root of ['C此刻的SHENGHO 外传', 'C此刻的SHENGHO 第二季', 'C此刻的SHENGHO (2025)', '夕夕夕 合集']) {
   assert.deepEqual(await check('此刻的生活', root), [], root);
  }
- assert.deepEqual(await check('此刻的生活', 'C此刻的SHENGHO', { source: 'unknown' }), []);
- assert.deepEqual(await check('此刻的生活', 'C此刻的SHENGHO', { year: '2025' }), []);
- assert.deepEqual(await check('此刻的生活', 'C此刻的SHENGHO', { workTitle: '别的生活' }), []);
- assert.deepEqual(await check('多喜一家人', 'YIJIAREN-5'), []);
+ assert.deepEqual(await check('多喜一家人', 'YIJIAREN-5', { source: 'unknown' }), []);
+ assert.deepEqual(await check('多喜一家人', 'YIJIAREN-5', { year: '2025' }), []);
+ assert.deepEqual(await check('多喜一家人', 'YIJIAREN-5', { workTitle: '别的生活' }), []);
+ assert.deepEqual(await check('多喜一家人', '夕夕夕', {}, { duration: 45 }), []);
 });
 
 test('沧元图真实更新目录：首字母替字和周五标注可核对106集，不把更新日当片名',async()=>{
@@ -68,7 +75,6 @@ test('沧元图真实更新目录：首字母替字和周五标注可核对106�
  assert.deepEqual((await check('C元图 周五')).resources[0].verification.requiredEpisodes,[106]);
  assert.deepEqual((await check('C元图 每周五更新')).resources[0].verification.requiredEpisodes,[106]);
  assert.deepEqual((await check('C元图 周五','4K 另一部影片')).resources,[]);
- assert.deepEqual((await check('C元图 另一部')).resources,[]);
  assert.deepEqual((await check('C元图 剧场版')).resources,[]);
 });
 

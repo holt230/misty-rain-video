@@ -80,7 +80,9 @@ export function parseYoukuProgress(html, candidate, keyword) {
   const list = components.find(component => component.type === 10013 && Array.isArray(component.itemList));
   if (!list) throw unavailable();
   const subtitle = clean(list.subtitle);
-  const updated = episodeNumber(subtitle.match(/更新至\s*(\d+)\s*(?:\/\s*\d+)?\s*[集话]/)?.[1]);
+  const updatedMatch = subtitle.match(/更新至\s*(\d+)\s*(?:\/\s*(\d+))?\s*[集话]/);
+  const updated = episodeNumber(updatedMatch?.[1]);
+  const slashTotal = episodeNumber(updatedMatch?.[2]);
   const latest = updated || standardLatest;
   const full = subtitle.match(/(\d+)\s*[集话]全|全\s*(\d+)\s*[集话]/);
   const total = Number(full?.[1] || full?.[2] || 0);
@@ -94,8 +96,10 @@ export function parseYoukuProgress(html, candidate, keyword) {
   const lastUrl = episode && officialPlatformUrl(`https://v.youku.com/v_show/id_${episode.action.value}.html`, 'youku');
   // Preview schedules can differ from the normal VIP count. An advance only counts if the same album lists it as a full episode.
   if (!lastUrl && (latest !== standardLatest || !list.more || (!updated && total !== latest))) throw unavailable();
+  const completed = info.completed === true && episodeNumber(info.episodeTotal) === latest;
+  const totalEpisodes = total >= latest ? total : slashTotal >= latest ? slashTotal : completed ? latest : undefined;
   return { id: `youku:${info.showId}`, title, category, year, latestEpisode: latest,
-    completed: info.completed === true && episodeNumber(info.episodeTotal) === latest,
+    ...(totalEpisodes ? { totalEpisodes } : {}), completed,
     platform: platforms.youku, sourceUrl: lastUrl || candidate.url };
 }
 
@@ -150,7 +154,8 @@ export function parseIqiyiProgress(response, work, includeEpisodeTitles = false)
   const last = data.epsodelist.find(episode => Number(episode.order) === work.latest && isIqiyiFullEpisode(episode));
   if (!last) throw unavailable();
   const progress = { id: `qiyi:${work.id}`, title: work.title, category: work.category, year: work.year,
-    latestEpisode: work.latest, completed: false, platform: platforms.qiyi, sourceUrl: officialPlatformUrl(last.playUrl, 'qiyi') };
+    latestEpisode: work.latest, ...(work.total >= work.latest ? { totalEpisodes: work.total } : {}),
+    completed: false, platform: platforms.qiyi, sourceUrl: officialPlatformUrl(last.playUrl, 'qiyi') };
   return includeEpisodeTitles && work.category === 'tv' ? { ...progress, episodeTitles: iqiyiEpisodeTitles([response], work) } : progress;
 }
 
@@ -180,7 +185,8 @@ export function parseMangoProgress(response, work) {
     && /^\d{1,12}$/.test(String(episode.video_id)) && episode.url === `/b/${work.id}/${episode.video_id}.html`);
   if (!last) throw unavailable();
   return { id: `hunantv:${work.id}`, title: work.title, category: work.category, year: work.year,
-    latestEpisode: work.latest, completed: Boolean(work.total && work.total === work.latest),
+    latestEpisode: work.latest, ...(work.total >= work.latest ? { totalEpisodes: work.total } : {}),
+    completed: Boolean(work.total && work.total === work.latest),
     platform: platforms.hunantv, sourceUrl: `https://www.mgtv.com${last.url}` };
 }
 

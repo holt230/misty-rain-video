@@ -112,7 +112,11 @@ useDialog(root, () => true, () => { if (selectedPerson.value) void closePerson()
             <span v-if="details?.genres.length">{{ details.genres.slice(0, 2).join(' / ') }}</span>
             <span v-if="item.rating">{{ item.ratingSource || '豆瓣' }} {{ item.rating.toFixed(1) }}</span>
           </p>
-          <p v-if="hasEpisodes" class="detail-availability">{{ unversionedLibrary && !inLibrary ? '同名影片 · ' : '' }}{{ ownedEpisodes?.length }} 集可看</p>
+          <p v-if="hasEpisodes || details?.episodeCount" class="detail-availability">
+            <template v-if="hasEpisodes">{{ unversionedLibrary && !inLibrary ? '同名影片 · ' : '' }}{{ ownedEpisodes?.length }} 集可看</template>
+            <template v-if="hasEpisodes && details?.episodeCount && details.episodeCount >= (ownedEpisodes?.length || 0)"> · </template>
+            <template v-if="details?.episodeCount && (!hasEpisodes || details.episodeCount >= (ownedEpisodes?.length || 0))">共 {{ details.episodeCount }} 集</template>
+          </p>
         </div>
       </div>
     </div>
