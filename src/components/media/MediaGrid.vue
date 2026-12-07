@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { Film, Search } from '@lucide/vue';
 import type { MediaItem, CategoryType, PlaybackHistoryEntry } from '../../types/media';
+import type { OfficialWorkProgress } from '../../types/search';
 import { cinemaBackdrop, type CinemaBackdrops } from '../../services/cinemaPresentation';
 import MediaCard from './MediaCard.vue';
 
@@ -12,6 +13,7 @@ const props = defineProps<{
   loading?: boolean;
   history: PlaybackHistoryEntry[];
   backdrops?: CinemaBackdrops;
+  officialProgress?: ReadonlyMap<string, OfficialWorkProgress>;
 }>();
 
 const emit = defineEmits<{
@@ -50,6 +52,7 @@ const resumeFor = (media: MediaItem) => {
       :media="media"
       :backdrop="cinemaBackdrop(media, backdrops)"
       :resume="resumeFor(media)"
+      :official-progress="officialProgress?.get(media.id)"
       @click-card="emit('select-media', media)"
       @open-actions="emit('open-actions', media)"
     />

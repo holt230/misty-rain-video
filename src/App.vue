@@ -24,6 +24,7 @@ import CategoryPickerSheet from './components/media/CategoryPickerSheet.vue';
 import MediaActionSheet from './components/media/MediaActionSheet.vue';
 import Toast from './components/common/Toast.vue';
 import { useMediaList } from './composables/useMediaList';
+import { useLibraryOfficialProgress } from './composables/useLibraryOfficialProgress';
 import { useQuarkTransfer } from './composables/useQuarkTransfer';
 import { useAuth } from './composables/useAuth';
 import { useToast } from './composables/useToast';
@@ -141,6 +142,14 @@ const visibleLibrary = computed(() => {
   }
   return items;
 });
+const {
+  progressByMedia: libraryOfficialProgress,
+  refresh: refreshLibraryOfficialProgress,
+  clear: clearLibraryOfficialProgress
+} = useLibraryOfficialProgress(
+  visibleLibrary,
+  computed(() => authenticated.value && mobileTab.value === 'library' && currentCategory.value === 'tv')
+);
 const pageScroll = new Map<MobileDockTab, number>();
 const embedPlayingMedia = ref<MediaItem | null>(null);
 const requestedLibraryEpisode = ref<number>();
@@ -297,12 +306,14 @@ watch(user, () => {
   saveError.value = null;
   failedResourceId.value = '';
   autoCheckedUsername = '';
+  clearLibraryOfficialProgress();
   setMobileHistoryLayer('home', true);
 });
 
 const checkLibraryUpdates = async (force = false, notify = false) => {
   if (isCheckingUpdates.value || isApplyingUpdates.value) return;
   isCheckingUpdates.value = true;
+  if (force && currentCategory.value === 'tv') void refreshLibraryOfficialProgress();
   try {
     const summary = await MediaStore.checkLibraryUpdates(force);
     setLibraryUpdates(summary.items);
@@ -786,7 +797,7 @@ const showSavedLibrary = () => {
         <button v-if="availableUpdateMedia.length" type="button" class="apply-updates-button" :disabled="isApplyingUpdates || isCheckingUpdates" @click="applyLibraryUpdates(availableUpdateMedia)">{{ isApplyingUpdates ? '正在补充新剧集…' : availableUpdateMedia.length + ' 部影片发现新剧集，立即补集' }}</button>
         <div v-if="loadError" class="inline-feedback library-load-error" role="alert"><strong>暂时无法读取片库</strong><p>{{ loadError }}</p><button type="button" :disabled="isLoading" @click="refreshList()">重新加载</button></div>
         <div v-if="!isLoading && mediaList.length && !visibleLibrary.length" class="catalog-empty"><p>当前分类下没有符合条件的影片。</p><button type="button" class="cinema-button secondary" @click="libraryFilter = 'all'">查看全部影片</button></div>
-        <MediaGrid v-else-if="!loadError || allMediaList.length || isLoading" :media-list="visibleLibrary" :history="history" :backdrops="cinemaBackdrops" :loading="isLoading" :current-category="currentCategory" :current-category-name="categoryNames[currentCategory]" @select-media="handleSelectMedia" @open-actions="openMediaActions" @start-search="focusMobileSearch" />
+        <MediaGrid v-else-if="!loadError || allMediaList.length || isLoading" :media-list="visibleLibrary" :history="history" :backdrops="cinemaBackdrops" :official-progress="libraryOfficialProgress" :loading="isLoading" :current-category="currentCategory" :current-category-name="categoryNames[currentCategory]" @select-media="handleSelectMedia" @open-actions="openMediaActions" @start-search="focusMobileSearch" />
       </main>
       <AccountPage v-if="mobileTab === 'account'" ref="accountPageRef" :user="user" :history="history" :backdrops="cinemaBackdrops" :library-count="allMediaList.length" :history-error="historyError" :loading-history="loadingHistory" :deleting-history-id="deletingHistoryId" @section-change="handleAccountSection" @back="leaveAccountSection" @library="navigateMobileTab('library')" @retry-history="refreshHistory()" @auth-updated="handlePlaybackAuthUpdated" @play-history="continuePlayback" @delete-history="removeHistory" @logout="handleLogout" />
       <MobileTabBar :active-tab="mobileTab" :disabled="isSavingTransfer" @navigate="navigateFromDock" />
