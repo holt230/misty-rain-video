@@ -6,7 +6,7 @@ export type DriveType = 'quark' | 'aliyun' | 'baidu' | 'xunlei' | '115' | 'uc' |
 export interface OfficialWorkProgress {
   id: string;
   title: string;
-  category: 'anime' | 'tv';
+  category: 'anime' | 'tv' | 'variety';
   year: string;
   latestEpisode: number;
   totalEpisodes?: number;

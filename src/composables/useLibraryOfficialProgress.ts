@@ -10,8 +10,9 @@ interface CacheEntry {
 
 const CACHE_TTL_MS = 10 * 60_000;
 const CONCURRENCY = 3;
+const supportsProgress = (category: MediaItem['category']) => category === 'tv' || category === 'anime' || category === 'variety';
 
-const cacheKey = (item: Pick<MediaItem, 'title' | 'year'>) => `${item.title.trim()}:${item.year || ''}`;
+const cacheKey = (item: Pick<MediaItem, 'category' | 'title' | 'year'>) => `${item.category}:${item.title.trim()}:${item.year || ''}`;
 
 export function useLibraryOfficialProgress(
   items: Ref<MediaItem[]>,
@@ -26,7 +27,7 @@ export function useLibraryOfficialProgress(
   const publish = () => {
     const next = new Map<string, OfficialWorkProgress>();
     for (const item of items.value) {
-      if (item.category !== 'tv') continue;
+      if (!supportsProgress(item.category)) continue;
       const entry = cache.get(cacheKey(item));
       if (entry?.work) next.set(item.id, entry.work);
     }
@@ -35,8 +36,8 @@ export function useLibraryOfficialProgress(
 
   const sync = async (force = false) => {
     if (!active.value) return;
-    const tvItems = items.value.filter(item => item.category === 'tv' && item.title.trim());
-    if (!tvItems.length) {
+    const eligibleItems = items.value.filter(item => supportsProgress(item.category) && item.title.trim());
+    if (!eligibleItems.length) {
       progressByMedia.value = new Map();
       return;
     }
@@ -45,13 +46,13 @@ export function useLibraryOfficialProgress(
       controller?.abort();
       controller = null;
       inflight.clear();
-      for (const item of tvItems) cache.delete(cacheKey(item));
+      for (const item of eligibleItems) cache.delete(cacheKey(item));
     }
     publish();
 
     const uniquePending: MediaItem[] = [];
     const seen = new Set<string>();
-    for (const item of tvItems) {
+    for (const item of eligibleItems) {
       const key = cacheKey(item);
       if (seen.has(key) || inflight.has(key)) continue;
       const cached = cache.get(key);
@@ -69,9 +70,9 @@ export function useLibraryOfficialProgress(
       await Promise.all(batch.map(item => {
         const key = cacheKey(item);
         const task = (async () => {
-          const data = await loader(item.title, 'tv', signal);
+          const data = await loader(item.title, item.category, signal);
           if (signal.aborted) return undefined;
-          const work = chooseOfficialProgress(data, item.title, 'tv', [], item.year);
+          const work = chooseOfficialProgress(data, item.title, item.category, [], item.year);
           if (data.status !== 'unavailable') {
             cache.set(key, { work, fetchedAt: Date.now() });
           }

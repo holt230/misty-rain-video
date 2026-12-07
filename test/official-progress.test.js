@@ -100,3 +100,33 @@ test('跨年连载合订发布需要唯一的官方版本且不能超过已播�
  assert.equal(check([original,{...original,id:'b',year:'2023'}]),undefined);
  assert.equal(check([original],{...row,latestEpisode:290}),undefined);
 });
+
+test('腾讯综艺按正片期数提取最新与总期数，排除加更/先导/预告并读取末分页', async () => {
+ const id='mzc002001bk7moh', title='现在就出发 第4季';
+ const search={ret:0,data:{normalList:{itemList:[{doc:{id,dataType:2},videoInfo:{title,typeName:'综艺',year:2026,
+   subjectDoc:{videoNum:10},episodeSites:[{enName:'qq',episodeInfoList:[
+     {id:'a1234567890',title:'第3期下：正片内容',url:`https://v.qq.com/x/cover/${id}/a1234567890.html`},
+     {id:'b1234567890',title:'第4期加更：花絮',url:`https://v.qq.com/x/cover/${id}/b1234567890.html`},
+     {id:'c1234567890',title:'第5期上：预告',is_trailer:'1',url:`https://v.qq.com/x/cover/${id}/c1234567890.html`}
+   ]}]}}]}}};
+ const parsed=parseOfficialProgress(search,title,'variety');
+ assert.equal(parsed.length,1);
+ assert.equal(parsed[0].category,'variety');
+ assert.equal(parsed[0].latestEpisode,3);
+ assert.equal(parsed[0].totalEpisodes,10);
+
+ const ctx2=`cid=${id}&page_num=1`;
+ const page1={module_list_datas:[{module_datas:[{module_params:{desk_module_type:'episode_list',is_all_data:'false',has_next:'true',
+   tabs:JSON.stringify([{begin:1,end:30,selected:true,page_context:`cid=${id}&page_num=0`},{begin:31,end:39,selected:false,page_context:ctx2}])},
+   item_data_lists:{item_datas:[{item_params:{cid:id,vid:'a1234567890',title:'第1期上：开始',is_trailer:'0'}}]}}]}]};
+ const page2={module_list_datas:[{module_datas:[{module_params:{desk_module_type:'episode_list',is_all_data:'true',has_next:'false'},
+   item_data_lists:{item_datas:[
+     {item_params:{cid:id,vid:'d1234567890',title:'第9期下：正片',is_trailer:'0'}},
+     {item_params:{cid:id,vid:'e1234567890',title:'第10期加更：衍生',is_trailer:'0'}},
+     {item_params:{cid:id,vid:'f1234567890',title:'第10期上：预告',is_trailer:'1'}}
+   ]}}]}]};
+ const confirmed=await confirmOfficialLatest({page:async(_id,ctx)=>ctx===ctx2?page2:page1},parsed[0]);
+ assert.equal(confirmed.latestEpisode,9);
+ assert.equal(confirmed.totalEpisodes,10);
+ assert.equal(confirmed.sourceUrl,`https://v.qq.com/x/cover/${id}/d1234567890.html`);
+});
