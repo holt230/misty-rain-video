@@ -9,6 +9,7 @@ export interface OfficialWorkProgress {
   category: 'anime' | 'tv';
   year: string;
   latestEpisode: number;
+  totalEpisodes?: number;
   completed: boolean;
   platform: string;
   sourceUrl: string;

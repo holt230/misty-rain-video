@@ -56,8 +56,13 @@ export function chooseOfficialProgress(data: OfficialProgress, title: string, ca
     const season = seasonQuery(work.title);
     return `${searchTitleKey(season ? season.base + season.number : work.title)}:${work.category}:${work.year}`;
   };
-  const chooseEdition = (work: OfficialWorkProgress) =>
-    hasConflictingOfficialEditions(data.works.filter(other => editionKey(other) === editionKey(work))) ? undefined : work;
+  const chooseEdition = (work: OfficialWorkProgress) => {
+    const same = data.works.filter(other => editionKey(other) === editionKey(work));
+    if (hasConflictingOfficialEditions(same)) return undefined;
+    if (work.totalEpisodes && work.totalEpisodes >= work.latestEpisode) return work;
+    const totals = [...new Set(same.map(other => other.totalEpisodes).filter((count): count is number => typeof count === 'number' && Number.isInteger(count) && count >= work.latestEpisode))];
+    return totals.length === 1 ? { ...work, totalEpisodes: totals[0] } : work;
+  };
   for (const work of data.works) {
     const key = editionKey(work);
     const previous = editions.get(key);

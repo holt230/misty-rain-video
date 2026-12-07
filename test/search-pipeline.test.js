@@ -156,11 +156,18 @@ test('官方进度和实际片源分开显示，不把只找到219集说成已�
  }finally{view.app.unmount();}
 });
 
-test('未找到网盘正片时明确提供已确认的同名官方剧集入口',async()=>{
- const work={title:'冒牌王妃',category:'tv',platform:'芒果TV',latestEpisode:6,sourceUrl:'https://www.mgtv.com/b/920395/24843882.html'};
- const view=mount({searchKeyword:work.title,searchCategory:'tv',media:{id:'qa',title:work.title,category:'tv'},officialProgress:work,quarkResources:[]});
- try{await nextTick();const link=document.querySelector('.empty-notice .official-watch');assert.equal(link.href,work.sourceUrl);assert.match(link.textContent,/芒果TV看第 6 集/);assert.equal(document.querySelector('.official-progress-top a'),null);
- view.state.officialProgress={...work,title:'另一部剧'};await nextTick();assert.equal(document.querySelector('.official-watch'),null);
+test('未找到网盘正片时仅显示官方进度和站内重试',async()=>{
+ const work={title:'冒牌王妃',category:'tv',platform:'芒果TV',latestEpisode:6,totalEpisodes:24,sourceUrl:'https://www.mgtv.com/b/920395/24843882.html'};
+ let retried=0;
+ const view=mount({searchKeyword:work.title,searchCategory:'tv',media:{id:'qa',title:work.title,category:'tv'},
+  officialProgress:work,searchReview:{hasShares:true,partial:false},quarkResources:[]}, {onRetrySearch:()=>retried++});
+ try{
+  await nextTick();
+  const progress=document.querySelector('.official-progress');
+  assert.match(progress.textContent,/官方更新至第 6 集 · 共 24 集.*芒果TV/);
+  assert.equal(document.querySelector('.official-progress a, .empty-notice a'),null);
+  document.querySelector('.empty-notice .retry-search-button').click();
+  assert.equal(retried,1);
  }finally{view.app.unmount();}
 });
 

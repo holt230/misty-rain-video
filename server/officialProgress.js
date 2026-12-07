@@ -35,9 +35,12 @@ export function parseOfficialProgress(result, keyword, category = 'all') {
     const last = episodes.sort((a, b) => b.number - a.number)[0];
     if (!last) continue;
     // totalEpisode includes extras/trailers and is never the released count.
-    const full = labels(info.imgTag).match(/全\s*(\d+)\s*集/)?.[1];
+    const full = Number(labels(info.imgTag).match(/全\s*(\d+)\s*集/)?.[1] || 0);
+    const planned = Number(info.subjectDoc?.videoNum || 0);
+    const totalEpisodes = full >= last.number && full <= 5000 ? full
+      : Number.isInteger(planned) && planned >= last.number && planned <= 5000 ? planned : undefined;
     works.set(cid, { id: cid, title, category: kind, year: /^\d{4}$/.test(String(info.year)) ? String(info.year) : '',
-      latestEpisode: last.number, completed: Number(full) === last.number, platform: '腾讯视频', sourceUrl: last.url });
+      latestEpisode: last.number, ...(totalEpisodes ? { totalEpisodes } : {}), completed: full === last.number, platform: '腾讯视频', sourceUrl: last.url });
   }
   return [...works.values()];
 }
@@ -77,7 +80,9 @@ export async function confirmOfficialLatest(catalog, work) {
   }
   const latest = episodes.sort((a, b) => b.number - a.number)[0];
   if (!latest) throw new Error('官方最新正片暂未确认');
-  return { ...work, latestEpisode: latest.number, sourceUrl: latest.url };
+  const next = { ...work, latestEpisode: latest.number, sourceUrl: latest.url };
+  if (!(Number.isInteger(next.totalEpisodes) && next.totalEpisodes >= latest.number && next.totalEpisodes <= 5000)) delete next.totalEpisodes;
+  return next;
 }
 
 export class OfficialProgressService {
@@ -164,7 +169,9 @@ export class OfficialProgressService {
       // The homepage sometimes omits the year. Fill it only from the independently matched official album ID.
       for (const work of confirmed) {
         const found = work.platform === '腾讯视频' && discoveredQq.get(work.id);
-        if (!work.year && found?.year && found.category === work.category && isExactWorkTitle(work.title, found.title)) work.year = found.year;
+        if (!found || found.category !== work.category || !isExactWorkTitle(work.title, found.title)) continue;
+        if (!work.year && found.year) work.year = found.year;
+        if (!work.totalEpisodes && found.totalEpisodes && found.totalEpisodes >= work.latestEpisode) work.totalEpisodes = found.totalEpisodes;
       }
       const works = [...new Map(confirmed.map(work => [work.platform + ':' + work.id, work])).values()]
         .sort((a, b) => a.title.localeCompare(b.title) || a.platform.localeCompare(b.platform) || a.id.localeCompare(b.id));

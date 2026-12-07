@@ -61,10 +61,13 @@ const qualityFolder = name => releaseTags.test(cleanTitle(name.replace(seasonMar
   || /^(?:[248]K|(?:720|1080|2160)P)[ ._-]+[A-Z]{2,4}$/u.test(name.normalize('NFKC').trim());
 const episodeMarker = /(?:s\d{1,2}[ ._-]*)?(?:ep?|episode)[ ._-]*\d{1,4}|第\s*\d{1,4}\s*[集话期]/i;
 const numericName = /^(?:\d{1,4}(?![\dkp])|(?:s\d{1,2}[ ._-]*)?(?:ep?|episode)[ ._-]*\d{1,4}|第\s*\d{1,4}\s*[集话期])/i;
-const indexedTvDirectories = new Map([
-  ['多喜一家人', '多喜'], ['折月亮', '【z】折丨y越亮'], ['两京十五日:2026', 'liangjin15-ri']
-]);
-const directoryKey = value => String(value || '').normalize('NFKC').trim().toLowerCase();
+const collectionMarker = /合集|全季|多季|大合集|合辑/;
+const sequelDigits = text => {
+  const normalized = String(text || '').normalize('NFKC');
+  const roman = [...normalized.matchAll(/(?<=\p{Script=Han})(IV|III|II)(?=\p{Script=Han}|$)/gu)].map(m => ({ II: 2, III: 3, IV: 4 }[m[1]]));
+  const arabic = [...normalized.matchAll(/(?<=\p{Script=Han})([2-9])(?=\p{Script=Han}|$)/gu)].map(m => Number(m[1]));
+  return [...new Set([...roman, ...arabic])];
+};
 
 // Releases may spell each character as Han, pinyin or an initial. Require the
 // complete title sequence and at least two Han characters in the directory.
@@ -228,10 +231,6 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
   const season = wanted ?? (allowUnspecifiedSeason && work.category !== 'tv' ? rootSeasons[0] : 1);
   const wrongSeason = list => new Set(list).size > 1 || (season !== undefined && list.some(n => n !== season));
   if (wrongSeason(rootSeasons)) return [];
-  const workKey = cleanTitle(work.title);
-  const knownAlias = trusted && work.category === 'tv' && publication.source === 'erxiaopan'
-    && workTitleKeys(work.title).includes(cleanTitle(postedTitle))
-    ? indexedTvDirectories.get(`${workKey}:${year}`) ?? indexedTvDirectories.get(workKey) : undefined;
   const seasonTitle = seasonQuery(work.title) || seasonQuery(postedTitle);
   const evidence = new Map();
   function directoryEvidence(name) {
@@ -242,8 +241,8 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
     const publicPrefix = publication.source === 'public_guoman4K' && prefix && work.title.startsWith(prefix)
       && prefix.length >= Math.ceil(work.title.length / 2) && titleMatches(work.title, (publication.title || '').replace(/^(?:【[^】]+】\s*)+/u, ''));
     let match = '';
-    if (datedTitle !== name || named(name) || (postedTitle && named(prefixed)) || publicPrefix || (knownAlias && knownAlias === directoryKey(name))) match = 'title';
-    else if (trusted && [...postedReadings, knownAlias, ...(theatrical ? [work.title] : [])].filter(Boolean).some(title => readingMatches(title, name, year, work.category !== 'movie', false, false, work.category === 'tv'))) {
+    if (datedTitle !== name || named(name) || (postedTitle && named(prefixed)) || publicPrefix) match = 'title';
+    else if (trusted && [...postedReadings, ...(theatrical ? [work.title] : [])].filter(Boolean).some(title => readingMatches(title, name, year, work.category !== 'movie', false, false, work.category === 'tv'))) {
       match = work.category !== 'movie' ? 'title' : theatrical && isTheatricalTitle(name) ? 'feature-reading' : 'verify-runtime';
     } else if (trusted && seasonTitle && (titleMatches(seasonTitle.base, prefixed) || readingMatches(seasonTitle.base, name, year, false, true))) {
       match = 'verify-season';
@@ -257,6 +256,22 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
   const singleFeature = theatrical && trusted && !publication.runtimeMinutes
     && details.entries.filter(entry => entry.isVideo && !supplemental.test(entry.name)).length === 1;
   const folders = new Map(details.entries.filter(entry => entry.isDirectory).map(entry => [entry.fid, entry.name]));
+  const isShareRoot = part => String(part || '').normalize('NFKC').trim() === share;
+  const mediaSubdirs = new Set();
+  for (const entry of details.entries) {
+    if (!entry.isVideo && !entry.isArchive) continue;
+    const parents = entry.pathNames || (entry.ancestorFids || []).map(id => folders.get(id));
+    const sub = parents.filter(part => part && !isShareRoot(part) && !qualityFolder(part));
+    if (sub.length) mediaSubdirs.add(sub[0]);
+  }
+  const expectedSequels = sequelDigits(postedTitle || work.title);
+  const shareSequels = sequelDigits(share);
+  const sequelConflict = expectedSequels.length > 0 && shareSequels.some(n => !expectedSequels.includes(n));
+  const workSeason = seasonsIn(work.title)[0];
+  const postedSeason = seasonsIn(postedTitle)[0];
+  const seasonMismatch = Boolean(postedSeason && postedSeason !== (workSeason ?? 1));
+  const opaqueSeriesRoot = trusted && ['tv', 'anime'].includes(work.category) && !laterSeason && !seasonMismatch
+    && !collectionMarker.test(share) && !sequelConflict && mediaSubdirs.size === 0;
   const parentKey = entry => entry.parentFid || '0';
   const subtitledFolders = new Set(), ambiguousSubtitles = new Set();
   if (trusted && work.category === 'movie' && publication.runtimeMinutes) {
@@ -298,7 +313,7 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
     }
     let context = rootMatch;
     for (const part of parents) {
-      if (part === share || qualityFolder(part)) continue;
+      if (isShareRoot(part) || qualityFolder(part)) continue;
       context = directoryEvidence(part);
     }
     const runtimeMatches = trusted && publication.runtimeMinutes > 0 && entry.duration > 0
@@ -314,14 +329,21 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
     // A full marked homophone, matching release year and a sole feature-length video can corroborate an anonymous release filename.
     const theatricalFeature = singleFeature && context === 'feature-reading' && neutral && years(stem).includes(year)
       && !(entry.episodeNumber > 0) && entry.duration >= 40 * 60 && entry.duration <= 360 * 60;
-    // A self-identifying file can live under an opaque folder. An anonymous file needs an identified parent.
+    // A self-identifying file can live under an opaque folder. An anonymous numbered episode
+    // inside a trusted single-series share relies on publication metadata, structure and video checks
+    // rather than trying to decode anti-audit root folder names.
+    const minDuration = work.category === 'tv' ? 300 : work.category === 'anime' ? 180 : 0;
+    const durationOk = archive || !minDuration || !(entry.duration > 0) || entry.duration >= minDuration;
+    const opaqueEpisode = opaqueSeriesRoot && neutral && parents.every(part => isShareRoot(part) || qualityFolder(part))
+      && Number.isInteger(entry.episodeNumber) && entry.episodeNumber > 0
+      && (!officialLatest || entry.episodeNumber <= officialLatest) && durationOk;
     const date = work.category === 'variety' && (identified || varietyMatch) && stem.match(/^((?:19|20)\d{2})[-.]?(\d{2})[-.]?(\d{2})[ ._-]*(?:(?:2160p|1080p|60fps)[ ._-]*)*\(?第\s*(\d{1,3})\s*期\s*[上中下]?\s*\)?(?:\s*[:：].+)?$/u);
     const datedIssue = date && (!year || date[1] === year) && Number(date[2]) >= 1 && Number(date[2]) <= 12 && Number(date[3]) >= 1
       && Number(date[3]) <= new Date(Date.UTC(+date[1], +date[2], 0)).getUTCDate() && Number(date[4]) === entry.episodeNumber
-      && (identified || parents.every(part => part === share || qualityFolder(part)));
+      && (identified || parents.every(part => isShareRoot(part) || qualityFolder(part)));
     const corroborated = entry.sidecarTag && subtitledFolders.has(parentKey(entry)) && !ambiguousSubtitles.has(parentKey(entry)) && neutral && runtimeMatches;
-    const accept = (ownTitle && (identified || (trusted && (work.category !== 'movie' || years(stem).includes(year)))))
-      || (identified && neutral) || theatricalFeature || datedIssue;
+    const accept = durationOk && ((ownTitle && (identified || (trusted && (work.category !== 'movie' || years(stem).includes(year)))))
+      || ((identified || opaqueEpisode) && neutral) || theatricalFeature || datedIssue);
     if (!accept && corroborated) viaSubtitle.add(entry);
     if (accept || corroborated) for (const n of fileSeasons) foundSeasons.add(n);
     return accept || corroborated;

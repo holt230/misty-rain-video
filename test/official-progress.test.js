@@ -18,10 +18,12 @@ test('分季发布帖保留唯一同名动漫的官方进度，不替同名翻�
 
 test('真实腾讯目录：斗破为219正片而非230目录条目，仙逆168为预告只取167',()=>{
  const finished=parseOfficialProgress(doupo,'斗破苍穹','anime');
- assert.equal(finished.length,1);assert.equal(finished[0].latestEpisode,219);assert.equal(finished[0].completed,true);
+ assert.equal(finished.length,1);assert.equal(finished[0].latestEpisode,219);assert.equal(finished[0].totalEpisodes,219);assert.equal(finished[0].completed,true);
  const ongoing=parseOfficialProgress(xianni,'仙逆','anime');
- assert.equal(ongoing[0].latestEpisode,167);assert.equal(ongoing[0].completed,false);
+ assert.equal(ongoing[0].latestEpisode,167);assert.equal(ongoing[0].totalEpisodes,undefined);assert.equal(ongoing[0].completed,false);
  assert.match(ongoing[0].sourceUrl,/^https:\/\/v\.qq\.com\//);
+ const withTotal=structuredClone(xianni);withTotal.data.areaBoxList[0].itemList[0].videoInfo.subjectDoc={videoNum:180};
+ assert.equal(parseOfficialProgress(withTotal,'仙逆','anime')[0].totalEpisodes,180);
 });
 
 test('不把同名电视剧、短视频、外站剧集和别的专辑当作官方动漫进度',()=>{
