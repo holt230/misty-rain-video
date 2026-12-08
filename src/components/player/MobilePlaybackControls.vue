@@ -13,15 +13,11 @@ const volume = ref(1);
 const time = ref(0);
 const duration = ref(0);
 const scrubbing = ref(false);
-const buffered = ref(0);
+const bufferedTrack = ref('');
 const seekSliderStyle = computed(() => {
-  if (!duration.value) return {};
+  if (duration.value <= 0) return {};
   const played = Math.min(100, Math.max(0, (time.value / duration.value) * 100));
-  const buff = Math.min(100, Math.max(0, (buffered.value / duration.value) * 100));
-  const maxBuff = Math.max(played, buff);
-  return {
-    '--played': `${played}%`, '--buffered': `${maxBuff}%`
-  };
+  return { '--played': `${played}%`, '--seek-buffered': bufferedTrack.value || undefined };
 });
 const notice = ref('');
 const seekNotice = ref('');
@@ -115,6 +111,20 @@ function selectSubtitle(event: Event) {
   reveal();
 }
 
+function readBufferedTrack(ranges: TimeRanges, total: number) {
+  if (total <= 0) return '';
+  const stops: string[] = [];
+  for (let i = 0; i < ranges.length; i++) {
+    const start = clamp(ranges.start(i) / total);
+    const end = clamp(ranges.end(i) / total);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const from = `${(start * 100).toFixed(3)}%`;
+    const to = `${(end * 100).toFixed(3)}%`;
+    stops.push(`transparent ${from}`, `var(--seek-buffer-color) ${from} ${to}`, `transparent ${to}`);
+  }
+  return stops.length ? `linear-gradient(to right, ${stops.join(', ')})` : '';
+}
+
 watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
   release();
   scrubbing.value = false; notice.value = ''; seekNotice.value = '';
@@ -122,18 +132,9 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
     paused.value = video.paused; muted.value = video.muted || video.volume === 0; volume.value = video.volume;
     duration.value = Number.isFinite(video.duration) ? video.duration : 0;
     if (!scrubbing.value) time.value = video.currentTime || 0;
-    const b = video.buffered;
-    if (b && b.length > 0) {
-      const cur = video.currentTime || 0;
-      let end = 0;
-      for (let i = 0; i < b.length; i++) {
-        if (b.start(i) <= cur + 1 && b.end(i) >= cur) { end = b.end(i); break; }
-      }
-      buffered.value = end || b.end(b.length - 1);
-    } else {
-      buffered.value = 0;
-    }
+    bufferedTrack.value = readBufferedTrack(video.buffered, duration.value);
   };
+  const resetBuffer = () => { bufferedTrack.value = ''; };
   const syncTracks = () => {
     subtitles.value = subtitleTrackOptions(video, hls);
     subtitle.value = activeSubtitleTrack(video, hls);
@@ -335,6 +336,7 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
   stage.addEventListener('pointermove', hover);
   const events = ['timeupdate', 'durationchange', 'loadedmetadata', 'volumechange', 'seeked', 'progress'];
   events.forEach(event => video.addEventListener(event, sync));
+  video.addEventListener('emptied', resetBuffer);
   ['play', 'pause', 'ended'].forEach(event => video.addEventListener(event, playback));
   ['addtrack', 'removetrack', 'change'].forEach(event => video.textTracks.addEventListener(event, syncTracks));
   video.addEventListener('click', click);
@@ -343,6 +345,7 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
   sync(); syncTracks(); reveal();
   release = () => {
     events.forEach(event => video.removeEventListener(event, sync));
+    video.removeEventListener('emptied', resetBuffer);
     ['play', 'pause', 'ended'].forEach(event => video.removeEventListener(event, playback));
     ['addtrack', 'removetrack', 'change'].forEach(event => video.textTracks.removeEventListener(event, syncTracks));
     cancelPress(); stopLockWatch(); stopSwipeWatch();
@@ -471,10 +474,16 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .mobile-controls.expanded .transport { row-gap: 0; }
 .mobile-controls.expanded .seek-slider { height: 34px; }
 .transport .time { text-align: center; }
-.seek-slider { --played: 0%; --buffered: 0%; width: 100%; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer; }
-.seek-slider::-webkit-slider-runnable-track { height: 3px; border-radius: 3px; background: linear-gradient(to right, #fff var(--played), rgb(255 255 255 / .4) var(--played), rgb(255 255 255 / .4) var(--buffered), rgb(255 255 255 / .2) var(--buffered)); }
-.seek-slider::-moz-range-track { height: 3px; border-radius: 3px; background: linear-gradient(to right, #fff var(--played), rgb(255 255 255 / .4) var(--played), rgb(255 255 255 / .4) var(--buffered), rgb(255 255 255 / .2) var(--buffered)); }
-.seek-slider::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4.5px; border: 0; border-radius: 50%; -webkit-appearance: none; background: #fff; }
+.seek-slider {
+  --played: 0%;
+  --seek-buffer-color: #cdae7c;
+  --seek-track: linear-gradient(to right, #fff var(--played), transparent var(--played)),
+    var(--seek-buffered, linear-gradient(transparent, transparent)), rgb(255 255 255 / .22);
+  width: 100%; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer;
+}
+.seek-slider::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: var(--seek-track); }
+.seek-slider::-moz-range-track { height: 4px; border-radius: 4px; background: var(--seek-track); }
+.seek-slider::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; border: 0; border-radius: 50%; -webkit-appearance: none; background: #fff; }
 .seek-slider::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: #fff; }
 .secondary-controls { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
 .fit-control { font-size: 12px; white-space: nowrap; }

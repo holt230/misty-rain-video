@@ -1554,16 +1554,37 @@ export class QuarkGateway {
     return subtitleToVtt(decodeSubtitle(Buffer.concat(chunks, size)), subtitle.fileName || subtitle.label || '');
   }
 
-  async refreshStreamSource(sessionId, sourceId, user = SYSTEM_USER) {
+  async refreshStreamSource(sessionId, sourceId, user = SYSTEM_USER, { requireDirect = false, signal } = {}) {
     const { source } = this.getStreamSource(sessionId, sourceId, user);
+    const unavailable = () => new QuarkApiError('当前画质的直连暂不可用', {
+      code: 'DIRECT_SOURCE_UNAVAILABLE', statusCode: 409
+    });
+    if (requireDirect && (source.delivery !== 'direct' || !this.directPlaybackEnabled || !this.tvPlaybackClient)) throw unavailable();
+    signal?.throwIfAborted();
+    if (requireDirect && source.resolution === 'original') {
+      const download = await this.tvPlaybackClient.getDownload?.(source.savedFid);
+      signal?.throwIfAborted();
+      if (!download?.download_url) throw unavailable();
+      const upstreamUrl = this.#assertRemoteUrl(download.download_url);
+      if (upstreamUrl === source.upstreamUrl) throw unavailable();
+      Object.assign(source, { upstreamUrl, resolvedAt: Date.now(), touchedAt: Date.now() });
+      return source;
+    }
     const cookie = this.#requireCookie();
-    const playData = await this.#loadPlayData(source.savedFid, source.audioCompatibility === true);
+    const playData = requireDirect
+      ? { ...await this.tvPlaybackClient.getStreaming(source.savedFid), __playbackProfile: 'tv' }
+      : await this.#loadPlayData(source.savedFid, source.audioCompatibility === true);
+    signal?.throwIfAborted();
     const normalized = await this.#normalizePlayData(playData, source.savedFid, cookie, source.nativeHls === true);
     const candidates = source.audioCompatibility ? normalized.sources.filter(hasCompatibleStereo) : normalized.sources;
-    const replacement = candidates.find(item => item.resolution === source.resolution)
-      || candidates.find(item => item.label === source.label)
-      || (source.audioCompatibility ? undefined : candidates[0]);
+    const replacement = candidates.find(item => item.resolution === source.resolution
+      && (!requireDirect || (item.delivery === 'direct' && item.isHls === source.isHls && item.mimeType === source.mimeType)))
+      || (!source.directOnly && !requireDirect && (candidates.find(item => item.label === source.label)
+        || (source.audioCompatibility ? undefined : candidates[0])));
+    if (requireDirect && (!replacement || replacement.upstreamUrl === source.upstreamUrl)) throw unavailable();
     if (!replacement) return source;
+    if (requireDirect) this.#assertRemoteUrl(replacement.upstreamUrl);
+    signal?.throwIfAborted();
     Object.assign(source, replacement, { id: sourceId, resolvedAt: Date.now(), touchedAt: Date.now() });
     return source;
   }

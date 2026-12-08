@@ -64,6 +64,28 @@ test('video loading hides the center controls but keeps the player mounted', asy
   } finally { view.app.unmount(); }
 });
 
+test('seek bar shows separate buffered ranges and clears them when the stream is unloaded', async () => {
+  const view = mount();
+  try {
+    const slider = document.querySelector('.seek-slider');
+    Object.defineProperty(view.media, 'buffered', { value: {
+      length: 2,
+      start: index => [0, 60][index],
+      end: index => [24, 84][index]
+    } });
+    view.media.currentTime = 12;
+    view.media.dispatchEvent(event('progress'));
+    await nextTick();
+    assert.equal(slider.style.getPropertyValue('--played'), '10%');
+    const ranges = slider.style.getPropertyValue('--seek-buffered');
+    assert.match(ranges, /var\(--seek-buffer-color\) 0\.000% 20\.000%, transparent 20\.000%/);
+    assert.match(ranges, /transparent 50\.000%, var\(--seek-buffer-color\) 50\.000% 70\.000%/);
+    view.media.dispatchEvent(event('emptied'));
+    await nextTick();
+    assert.equal(slider.style.getPropertyValue('--seek-buffered'), '');
+  } finally { view.app.unmount(); }
+});
+
 test('mobile controls play, pause, seek without time updates overriding a drag, and toggle one fullscreen entry', async () => {
   const view = mount();
   try {

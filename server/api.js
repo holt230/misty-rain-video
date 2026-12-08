@@ -755,6 +755,21 @@ export const handleApiRequest = async (request, response, context) => {
       return true;
     }
 
+    const reconnectMatch = pathname.match(/^\/api\/player\/sessions\/([^/]+)\/streams\/([^/]+)\/reconnect$/);
+    if (reconnectMatch && request.method === 'POST') {
+      const controller = createProxyRequestController(request, response);
+      try {
+        const source = await context.quarkGateway.refreshStreamSource(
+          decodeURIComponent(reconnectMatch[1]), decodeURIComponent(reconnectMatch[2]), user,
+          { requireDirect: true, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(4500)]) }
+        );
+        sendSuccess(response, { revision: source.resolvedAt });
+      } finally {
+        controller.cleanup();
+      }
+      return true;
+    }
+
     const stereoMatch = pathname.match(/^\/api\/player\/sessions\/([^/]+)\/streams\/([^/]+)\/stereo$/);
     if (stereoMatch && request.method === 'POST') {
       const { source } = context.quarkGateway.getStreamSource(decodeURIComponent(stereoMatch[1]), decodeURIComponent(stereoMatch[2]), user);

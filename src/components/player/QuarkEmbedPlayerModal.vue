@@ -196,7 +196,15 @@ let lastBufferedAhead = 0;
 let lastBufferAdvanceAt = 0;
 let stablePlaybackAnchor = -1;
 let directRecoveryStage = 0;
-let directRecoveryActive = false;
+let directRefresh: AbortController | undefined;
+const reconnecting = ref(false);
+
+const cancelDirectRefresh = () => {
+  if (!directRefresh) return;
+  directRefresh.abort();
+  directRefresh = undefined;
+  reconnecting.value = false;
+};
 let lastAudibleVolume = Math.max(0.1, Math.min(1, Number(localStorage.getItem('misty_rain_player_volume')) || 1));
 let audioOutputNeedsReset = true;
 let pageWasHidden = false;
@@ -430,6 +438,7 @@ const releaseSystemMediaSession = () => {
 };
 
 const stopVideo = (resetAudioOutput = false) => {
+  cancelDirectRefresh();
   stereoProbe?.abort();
   activeWarmController?.abort();
   activeWarmController = undefined;
@@ -448,7 +457,7 @@ const stopVideo = (resetAudioOutput = false) => {
   lastBufferAdvanceAt = 0;
   stablePlaybackAnchor = -1;
   directRecoveryStage = 0;
-  directRecoveryActive = false;
+  reconnecting.value = false;
   sourceAttachSequence += 1;
   playAttemptSequence += 1;
   playbackStarting.value = false;
@@ -705,6 +714,7 @@ const attachSource = async (
   checkStereo = true,
   warmedStereo?: Promise<PlaybackSource>
 ) => {
+  cancelDirectRefresh();
   const attachSequence = ++sourceAttachSequence;
   stereoProbe?.abort();
   let preloadedVideo: HTMLVideoElement | null = null;
@@ -952,9 +962,7 @@ const handleTimeUpdate = () => {
   const video = videoRef.value;
   if (video && Number.isFinite(video.currentTime)) {
     if (video.currentTime > lastPlaybackPosition + 0.02) {
-      lastPlaybackPosition = video.currentTime;
-      lastPlaybackProgressAt = Date.now();
-      clearBufferingIndicator();
+      recordPlaybackProgress(video, Date.now());
     } else if (video.currentTime < lastPlaybackPosition - 0.25) {
       lastPlaybackPosition = video.currentTime;
       lastPlaybackProgressAt = Date.now();
@@ -998,6 +1006,13 @@ const handleTimeUpdate = () => {
 
 const handlePause = () => {
   const video = videoRef.value;
+  if (reconnecting.value && !directRefresh && !playbackHasStarted.value) return;
+  // A failed media element can emit pause before error. Keep that recovery,
+  // but respect a user pause while a stalled stream is being renewed.
+  if (!video?.error) {
+    cancelDirectRefresh();
+    reconnecting.value = false;
+  }
   clearBufferingIndicator();
   playbackStarting.value = false;
   if (phase.value !== 'ready' || video?.ended) return;
@@ -1039,6 +1054,7 @@ const handleVisibilityChange = () => {
   if (!props.isOpen) return;
   const video = videoRef.value;
   if (document.visibilityState === 'hidden') {
+    cancelDirectRefresh();
     if (video && !video.paused) {
       backgroundResumeAt = Number.isFinite(video.currentTime) ? video.currentTime : 0;
       video.pause();
@@ -1105,8 +1121,12 @@ const handleMetadata = () => {
 };
 
 const handleSeeking = () => {
+  cancelDirectRefresh();
   lastPlaybackProgressAt = Date.now();
   lastPlaybackPosition = videoRef.value?.currentTime || 0;
+  stablePlaybackAnchor = -1;
+  lastBufferedAhead = videoRef.value ? bufferedEndAt(videoRef.value) : 0;
+  lastBufferAdvanceAt = 0;
   clearBufferingIndicator();
 };
 
@@ -1121,6 +1141,8 @@ const revealPlaybackNotice = async () => {
 };
 
 const interruptPlayback = (message: string) => {
+  cancelDirectRefresh();
+  reconnecting.value = false;
   const video = videoRef.value;
   interruptionPosition.value = video && Number.isFinite(video.currentTime) && video.currentTime > 0
     ? video.currentTime : Math.max(interruptionPosition.value, lastPlaybackPosition);
@@ -1139,14 +1161,27 @@ const interruptPlayback = (message: string) => {
 
 const bufferedEndAt = (video: HTMLVideoElement) => {
   const ranges = video.buffered;
-  if (!ranges?.length) return 0;
   const position = Number.isFinite(video.currentTime) ? video.currentTime : lastPlaybackPosition;
-  for (let index = 0; index < ranges.length; index += 1) {
+  for (let index = 0; index < (ranges?.length ?? 0); index += 1) {
     const start = ranges.start(index);
     const end = ranges.end(index);
-    if (position >= start - 1 && position <= end + 1) return end;
+    if (position >= start - .1 && position <= end + .1) return end;
   }
-  return ranges.end(ranges.length - 1);
+  return 0;
+};
+
+const recordPlaybackProgress = (video: HTMLVideoElement, now: number) => {
+  cancelDirectRefresh();
+  reconnecting.value = false;
+  lastPlaybackPosition = video.currentTime;
+  lastPlaybackProgressAt = now;
+  const end = bufferedEndAt(video);
+  if (end > lastBufferedAhead + .1) lastBufferAdvanceAt = now;
+  lastBufferedAhead = end;
+  if (stablePlaybackAnchor < 0 || video.currentTime < stablePlaybackAnchor) stablePlaybackAnchor = video.currentTime;
+  else if (!video.seeking && video.currentTime - stablePlaybackAnchor >= 5) directRecoveryStage = 0;
+  interruptionPosition.value = video.currentTime;
+  clearBufferingIndicator();
 };
 
 const isHighBitrateSource = (source?: PlaybackSource | null) => Boolean(
@@ -1154,84 +1189,62 @@ const isHighBitrateSource = (source?: PlaybackSource | null) => Boolean(
 );
 
 const recoverDirectPlayback = async (fallbackMessage: string) => {
+  if (directRefresh || !props.isOpen || phase.value !== 'ready') return;
   const current = selectedSource.value;
   const activeSession = session.value;
-  const episode = currentEpisode.value;
   const video = videoRef.value;
-  if (directRecoveryActive || !props.isOpen || phase.value !== 'ready' || !navigator.onLine
-    || !current || current.delivery !== 'direct' || !activeSession || !episode) {
+  if (!navigator.onLine || current?.delivery !== 'direct' || !activeSession || !video) {
     interruptPlayback(fallbackMessage);
     return;
   }
-  const resumeAt = video && Number.isFinite(video.currentTime) && video.currentTime > 0
+  const resumeAt = Number.isFinite(video.currentTime) && video.currentTime > 0
     ? video.currentTime : Math.max(interruptionPosition.value, lastPlaybackPosition);
   interruptionPosition.value = resumeAt;
+  const attachSequence = sourceAttachSequence;
+  const isCurrent = () => props.isOpen && phase.value === 'ready' && sourceAttachSequence === attachSequence
+    && videoRef.value === video && selectedSource.value === current;
+  reconnecting.value = true;
+  playbackStarting.value = true;
+  prolongedBuffering.value = false;
 
-  // Stage 1: silently refresh the signed direct URL and resume in place.
+  let next: PlaybackSource | undefined;
   if (directRecoveryStage === 0) {
-    directRecoveryActive = true;
-    directRecoveryStage = 1;
-    const sequence = requestSequence;
-    playbackStarting.value = true;
-    toast.show(`${current.label} 直连波动，正在自动续连…`, '⟳', 2600);
+    const controller = new AbortController();
+    directRefresh = controller;
     try {
-      const refreshed = await QuarkStreamService.prepareEpisode(activeSession.sessionId, episode.fid, { nativeHls: nativeHlsSupported });
-      if (sequence !== requestSequence || !props.isOpen || phase.value !== 'ready' || currentEpisode.value?.fid !== episode.fid) return;
-      playback.value = refreshed;
-      const nextDirect = refreshed.sources.find(source => source.resolution === current.resolution && source.delivery === 'direct');
-      if (nextDirect) {
-        selectedSourceId.value = nextDirect.id;
-        directRecoveryActive = false;
-        await attachSource(nextDirect, resumeAt, true, false, false);
-        return;
-      }
-      const nextProxy = refreshed.sources.find(source => source.resolution === current.resolution && source.delivery === 'proxy');
-      if (nextProxy) {
-        directRecoveryStage = 2;
-        selectedSourceId.value = nextProxy.id;
-        toast.show(`直连暂不可用，已自动切换 ${nextProxy.label} 中转续播`, '✓', 3200);
-        directRecoveryActive = false;
-        await attachSource(nextProxy, resumeAt, true, false, false);
-        return;
-      }
+      // Keep the media element attached while requesting a new signature. If
+      // the old video starts moving again, the watchdog abandons this request.
+      next = await QuarkStreamService.reconnectDirectSource(activeSession.sessionId, current,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]));
     } catch {
-      // Fall through to same-resolution proxy fallback or error screen.
+      // The same-quality proxy is the next step if direct signing failed.
     } finally {
-      directRecoveryActive = false;
+      if (directRefresh === controller) directRefresh = undefined;
     }
+    if (controller.signal.aborted || !isCurrent()) return;
   }
-
-  // Stage 2: switch to same-resolution server proxy (keeps 4K quality with TV UA + auto-refresh).
-  const latestSource = selectedSource.value || current;
-  if (directRecoveryStage === 1 && latestSource.delivery === 'direct' && latestSource.proxyUrl && props.isOpen && phase.value === 'ready') {
-    directRecoveryActive = true;
-    directRecoveryStage = 2;
-    const proxySource: PlaybackSource = { ...latestSource, delivery: 'proxy', url: latestSource.proxyUrl };
-    if (playback.value) {
-      playback.value = {
-        ...playback.value,
-        sources: playback.value.sources.map(item => item.id === latestSource.id ? proxySource : item)
-      };
-    }
-    selectedSourceId.value = proxySource.id;
-    toast.show(`直连不稳定，已自动切换 ${latestSource.label} 中转续播`, '✓', 3200);
-    try {
-      await attachSource(proxySource, resumeAt, true, false, false);
-      return;
-    } catch {
-      // Fall through to interruption UI below.
-    } finally {
-      directRecoveryActive = false;
-    }
+  if (!isCurrent()) return;
+  const source: PlaybackSource | undefined = next ?? (current.proxyUrl
+    ? { ...current, delivery: 'proxy', url: current.proxyUrl } : undefined);
+  if (!source) {
+    interruptPlayback(fallbackMessage);
+    return;
   }
-
-  interruptPlayback(fallbackMessage);
+  directRecoveryStage = next ? 1 : 2;
+  if (playback.value) {
+    playback.value.sources = playback.value.sources.map(item => item.id === source.id ? source : item);
+  }
+  try {
+    await attachSource(source, resumeAt, true, false, false);
+  } catch {
+    if (props.isOpen && phase.value === 'ready' && sourceAttachSequence === attachSequence + 1) interruptPlayback(fallbackMessage);
+  }
 };
 
 const monitorPlayback = () => {
   const video = videoRef.value;
   const active = Boolean(props.isOpen && phase.value === 'ready' && video && !video.ended
-    && document.visibilityState === 'visible' && !manualPlayRequired.value && !directRecoveryActive
+    && document.visibilityState === 'visible' && !manualPlayRequired.value
     && (!video.paused || playbackStarting.value));
   if (!active || !video) {
     lastPlaybackProgressAt = Date.now();
@@ -1239,26 +1252,25 @@ const monitorPlayback = () => {
   }
   const now = Date.now();
   if (Math.abs(video.currentTime - lastPlaybackPosition) > .05) {
-    lastPlaybackPosition = video.currentTime;
-    lastPlaybackProgressAt = now;
-    lastBufferedAhead = bufferedEndAt(video);
-    lastBufferAdvanceAt = now;
-    if (stablePlaybackAnchor < 0) stablePlaybackAnchor = video.currentTime;
-    else if (Math.abs(video.currentTime - stablePlaybackAnchor) >= 5) directRecoveryStage = 0;
-    interruptionPosition.value = video.currentTime;
-    clearBufferingIndicator();
+    recordPlaybackProgress(video, now);
     return;
   }
+  if (directRefresh) return;
   if (!lastPlaybackProgressAt) lastPlaybackProgressAt = now;
   const bufferedEnd = bufferedEndAt(video);
   if (bufferedEnd > lastBufferedAhead + .1) {
     lastBufferedAhead = bufferedEnd;
     lastBufferAdvanceAt = now;
   }
+  const source = selectedSource.value;
+  const canRecoverDirect = Boolean(navigator.onLine && source?.delivery === 'direct' && source.proxyUrl
+    && isHighBitrateSource(source) && (playbackHasStarted.value || reconnecting.value));
   const health = playbackHealth({
     active,
     elapsedMs: now - lastPlaybackProgressAt,
-    highBitrate: isHighBitrateSource(selectedSource.value),
+    highBitrate: isHighBitrateSource(source),
+    canRecoverDirect: canRecoverDirect && !video.seeking && video.readyState <= HTMLMediaElement.HAVE_CURRENT_DATA
+      && bufferedEnd - video.currentTime <= .25,
     bufferAdvancing: lastBufferAdvanceAt > 0 && now - lastBufferAdvanceAt < 15_000
   });
   if (health === 'interrupted') {
@@ -1274,7 +1286,7 @@ const monitorPlayback = () => {
   }
   if (health === 'buffering' || health === 'stalled') playbackStarting.value = true;
   prolongedBuffering.value = health === 'stalled';
-  if (prolongedBuffering.value && !fullscreenNoticeRevealed) {
+  if (prolongedBuffering.value && !canRecoverDirect && !reconnecting.value && !fullscreenNoticeRevealed) {
     fullscreenNoticeRevealed = true;
     void revealPlaybackNotice();
   }
@@ -1282,7 +1294,7 @@ const monitorPlayback = () => {
 
 const handleVideoError = () => {
   if (phase.value !== 'ready') return;
-  if (speculativeSourceSequence === sourceAttachSequence || directRecoveryActive) return;
+  if (speculativeSourceSequence === sourceAttachSequence || directRefresh) return;
   if (stereoStream.value && videoRef.value?.error) {
     const original = sources.value.find(source => source.id === stereoStream.value?.id);
     stereoStream.value = null;
@@ -1454,7 +1466,8 @@ const changeQuality = async (source: PlaybackSource) => {
   const resumeAt = video?.currentTime || 0;
   const shouldPlay = playbackStarting.value || Boolean(video && !video.paused);
   directRecoveryStage = 0;
-  directRecoveryActive = false;
+  cancelDirectRefresh();
+  reconnecting.value = false;
   selectedSourceId.value = source.id;
   compatibleAudioError.value = '';
   if (!source.audioCompatibility) {
@@ -1824,9 +1837,9 @@ defineExpose({ retry, dismissLayer });
             >
               <span class="playback-starting-pill">
                 <LoaderCircle aria-hidden="true" />
-                {{ playbackHasStarted ? '正在缓冲…' : prolongedBuffering ? '视频连接时间较长…' : '正在连接视频…' }}
+                {{ reconnecting ? '正在恢复播放…' : playbackHasStarted ? '正在缓冲…' : prolongedBuffering ? '视频连接时间较长…' : '正在连接视频…' }}
               </span>
-              <button v-if="prolongedBuffering" type="button" class="buffer-retry" @click="retry">重新连接</button>
+              <button v-if="prolongedBuffering && !reconnecting" type="button" class="buffer-retry" @click="retry">重新连接</button>
             </div>
           </div>
 
