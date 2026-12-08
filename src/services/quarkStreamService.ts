@@ -253,6 +253,12 @@ export class QuarkStreamService {
     }));
   }
 
+  static async reconnectDirectSource(sessionId: string, source: PlaybackSource, signal: AbortSignal): Promise<PlaybackSource> {
+    const endpoint = `/api/player/sessions/${encodeURIComponent(sessionId)}/streams/${encodeURIComponent(source.id)}`;
+    const { revision } = await request<{ revision: number }>(endpoint + '/reconnect', { method: 'POST', signal });
+    return { ...source, url: withAppBase(endpoint + '?' + new URLSearchParams({ revision: String(revision) })) };
+  }
+
   static async libraryEpisodeSubtitles(sessionId: string, episodeFid: string, signal: AbortSignal): Promise<PlaybackSubtitle[]> {
     const subtitles = await request<PlaybackSubtitle[]>(
       `/api/player/sessions/${encodeURIComponent(sessionId)}/episodes/${encodeURIComponent(episodeFid)}/subtitles`, { signal }

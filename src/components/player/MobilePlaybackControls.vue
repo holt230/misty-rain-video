@@ -4,7 +4,7 @@ import { activeSubtitleTrack, selectSubtitleTrack, subtitleTrackOptions, subtitl
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ArrowLeft, LockKeyhole, UnlockKeyhole, ListVideo, MessageSquareText, SlidersHorizontal, Expand, Shrink, Pause, Play, RotateCcw, RotateCw, Sun, Volume2, VolumeX } from '@lucide/vue';
 
-const props = withDefaults(defineProps<{ video: HTMLVideoElement; expanded: boolean; landscape?: boolean; brightness?: number; loading?: boolean; desktop?: boolean; danmakuEnabled?: boolean; hasEpisodes?: boolean; title?: string; episodeTitle?: string; pictureFit?: 'contain' | 'cover'; hls?: Hls | null; username?: string }>(), { hasEpisodes: true });
+const props = withDefaults(defineProps<{ video: HTMLVideoElement; expanded: boolean; rotation?: number; brightness?: number; loading?: boolean; desktop?: boolean; danmakuEnabled?: boolean; hasEpisodes?: boolean; title?: string; episodeTitle?: string; pictureFit?: 'contain' | 'cover'; hls?: Hls | null; username?: string }>(), { hasEpisodes: true });
 const emit = defineEmits<{ (e: 'fullscreen'): void; (e: 'danmaku'): void; (e: 'back'): void; (e: 'picture-fit'): void; (e: 'episodes'): void; (e: 'settings'): void; (e: 'lock-change', value: boolean): void; (e: 'brightness', value: number): void }>();
 const visible = ref(true);
 const paused = ref(true);
@@ -13,15 +13,14 @@ const volume = ref(1);
 const time = ref(0);
 const duration = ref(0);
 const scrubbing = ref(false);
-const buffered = ref(0);
+const bufferedTrack = ref('');
+const fullscreenLabel = computed(() => props.desktop
+  ? (props.expanded ? '退出全屏' : '全屏播放')
+  : (props.expanded ? '返回竖屏' : '横屏播放'));
 const seekSliderStyle = computed(() => {
-  if (!duration.value) return {};
+  if (duration.value <= 0) return {};
   const played = Math.min(100, Math.max(0, (time.value / duration.value) * 100));
-  const buff = Math.min(100, Math.max(0, (buffered.value / duration.value) * 100));
-  const maxBuff = Math.max(played, buff);
-  return {
-    '--played': `${played}%`, '--buffered': `${maxBuff}%`
-  };
+  return { '--played': `${played}%`, '--seek-buffered': bufferedTrack.value || undefined };
 });
 const notice = ref('');
 const seekNotice = ref('');
@@ -115,6 +114,20 @@ function selectSubtitle(event: Event) {
   reveal();
 }
 
+function readBufferedTrack(ranges: TimeRanges, total: number) {
+  if (total <= 0) return '';
+  const stops: string[] = [];
+  for (let i = 0; i < ranges.length; i++) {
+    const start = clamp(ranges.start(i) / total);
+    const end = clamp(ranges.end(i) / total);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const from = `${(start * 100).toFixed(3)}%`;
+    const to = `${(end * 100).toFixed(3)}%`;
+    stops.push(`transparent ${from}`, `var(--seek-buffer-color) ${from} ${to}`, `transparent ${to}`);
+  }
+  return stops.length ? `linear-gradient(to right, ${stops.join(', ')})` : '';
+}
+
 watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
   release();
   scrubbing.value = false; notice.value = ''; seekNotice.value = '';
@@ -122,21 +135,22 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
     paused.value = video.paused; muted.value = video.muted || video.volume === 0; volume.value = video.volume;
     duration.value = Number.isFinite(video.duration) ? video.duration : 0;
     if (!scrubbing.value) time.value = video.currentTime || 0;
-    const b = video.buffered;
-    if (b && b.length > 0) {
-      const cur = video.currentTime || 0;
-      let end = 0;
-      for (let i = 0; i < b.length; i++) {
-        if (b.start(i) <= cur + 1 && b.end(i) >= cur) { end = b.end(i); break; }
-      }
-      buffered.value = end || b.end(b.length - 1);
-    } else {
-      buffered.value = 0;
-    }
+    bufferedTrack.value = readBufferedTrack(video.buffered, duration.value);
   };
+  const resetBuffer = () => { bufferedTrack.value = ''; };
   const syncTracks = () => {
     subtitles.value = subtitleTrackOptions(video, hls);
     subtitle.value = activeSubtitleTrack(video, hls);
+  };
+  const videoPoint = ({ clientX, clientY }: MouseEvent) => {
+    const rect = video.getBoundingClientRect();
+    if (props.rotation === 90) {
+      return { x: clientY - rect.top, y: rect.left + rect.width - clientX, width: rect.height, height: rect.width };
+    }
+    if (props.rotation === -90) {
+      return { x: rect.top + rect.height - clientY, y: clientX - rect.left, width: rect.height, height: rect.width };
+    }
+    return { x: clientX - rect.left, y: clientY - (rect.top || 0), width: rect.width, height: rect.height };
   };
   const playback = () => { if (video.paused) cancelPress(); sync(); reveal(); };
   let pressTimer: ReturnType<typeof setTimeout> | undefined;
@@ -183,7 +197,8 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
     suppressTap = false;
     touchTapPending = true;
     pointerId = event.pointerId;
-    origin = { x: event.clientX, y: event.clientY };
+    const start = videoPoint(event);
+    origin = { x: start.x, y: start.y };
     if (locked.value || video.paused || (event.button !== undefined && event.button !== 0)) return;
     pressTimer = setTimeout(() => {
       if (locked.value || video.paused || !touchTapPending) return;
@@ -196,15 +211,15 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
   const movePress = (event: PointerEvent) => {
     if (event.pointerType === 'mouse') { reveal(); return; }
     if (event.pointerId !== pointerId || (!touchTapPending && !swipe)) return;
-    const dx = Math.abs(event.clientX - origin.x);
-    const dy = origin.y - event.clientY;
+    const frame = videoPoint(event);
+    const dx = Math.abs(frame.x - origin.x);
+    const dy = origin.y - frame.y;
     if (!swipe) {
       const distance = Math.abs(dy);
       if (distance < 14 && dx < 14) return;
       if (!swipeEnabled.value || boosted.value || distance < dx * 1.3) { cancelPress(); return; }
-      const frame = video.getBoundingClientRect();
       if (!frame.width || !frame.height) { cancelPress(); return; }
-      const kind = origin.x < frame.left + frame.width / 2 ? 'brightness' : 'volume';
+      const kind = origin.x < frame.width / 2 ? 'brightness' : 'volume';
       const initial = kind === 'brightness' ? props.brightness ?? 1 : video.muted ? 0 : video.volume;
       swipe = { kind, initial, distance: clamp(frame.height * .72, 170, 360) };
       endPress(); touchTapPending = false; previousTouchTap = undefined;
@@ -261,14 +276,15 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
   };
   const stopLockWatch = watch(locked, cancelPress);
   const stopSwipeWatch = watch(swipeEnabled, value => { if (!value) cancelPress(); });
+  const stopRotationWatch = watch(() => props.rotation, cancelPress);
   const doubleTap = (event: Event) => {
     if (locked.value) return;
     event.preventDefault();
     const mouseEvt = event as MouseEvent;
     if (typeof mouseEvt.clientX === 'number') {
-      const rect = video.getBoundingClientRect();
-      if (rect.width > 0) {
-        const xRatio = (mouseEvt.clientX - rect.left) / rect.width;
+      const frame = videoPoint(mouseEvt);
+      if (frame.width > 0) {
+        const xRatio = frame.x / frame.width;
         if (xRatio < 0.35) {
           seekBy(-10);
           return;
@@ -335,6 +351,7 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
   stage.addEventListener('pointermove', hover);
   const events = ['timeupdate', 'durationchange', 'loadedmetadata', 'volumechange', 'seeked', 'progress'];
   events.forEach(event => video.addEventListener(event, sync));
+  video.addEventListener('emptied', resetBuffer);
   ['play', 'pause', 'ended'].forEach(event => video.addEventListener(event, playback));
   ['addtrack', 'removetrack', 'change'].forEach(event => video.textTracks.addEventListener(event, syncTracks));
   video.addEventListener('click', click);
@@ -343,9 +360,10 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
   sync(); syncTracks(); reveal();
   release = () => {
     events.forEach(event => video.removeEventListener(event, sync));
+    video.removeEventListener('emptied', resetBuffer);
     ['play', 'pause', 'ended'].forEach(event => video.removeEventListener(event, playback));
     ['addtrack', 'removetrack', 'change'].forEach(event => video.textTracks.removeEventListener(event, syncTracks));
-    cancelPress(); stopLockWatch(); stopSwipeWatch();
+    cancelPress(); stopLockWatch(); stopSwipeWatch(); stopRotationWatch();
     video.removeEventListener('click', click);
     video.removeEventListener('pointerdown', startPress);
     video.removeEventListener('pointermove', movePress);
@@ -415,8 +433,8 @@ onBeforeUnmount(() => {
       <select aria-label="播放倍速" :value="speed" @change="changeSpeed"><option v-for="rate in rates" :key="rate" :value="rate">{{ rate }}×</option></select>
       <button
         type="button"
-        :aria-label="expanded ? '退出全屏' : '全屏播放'"
-        :title="expanded ? '退出全屏 (F)' : '全屏播放 (F)'"
+        :aria-label="fullscreenLabel"
+        :title="desktop ? `${fullscreenLabel} (F)` : fullscreenLabel"
         @click="emit('fullscreen')"
       >
         <Shrink v-if="expanded" />
@@ -471,10 +489,16 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px s
 .mobile-controls.expanded .transport { row-gap: 0; }
 .mobile-controls.expanded .seek-slider { height: 34px; }
 .transport .time { text-align: center; }
-.seek-slider { --played: 0%; --buffered: 0%; width: 100%; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer; }
-.seek-slider::-webkit-slider-runnable-track { height: 3px; border-radius: 3px; background: linear-gradient(to right, #fff var(--played), rgb(255 255 255 / .4) var(--played), rgb(255 255 255 / .4) var(--buffered), rgb(255 255 255 / .2) var(--buffered)); }
-.seek-slider::-moz-range-track { height: 3px; border-radius: 3px; background: linear-gradient(to right, #fff var(--played), rgb(255 255 255 / .4) var(--played), rgb(255 255 255 / .4) var(--buffered), rgb(255 255 255 / .2) var(--buffered)); }
-.seek-slider::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4.5px; border: 0; border-radius: 50%; -webkit-appearance: none; background: #fff; }
+.seek-slider {
+  --played: 0%;
+  --seek-buffer-color: #cdae7c;
+  --seek-track: linear-gradient(to right, #fff var(--played), transparent var(--played)),
+    var(--seek-buffered, linear-gradient(transparent, transparent)), rgb(255 255 255 / .22);
+  width: 100%; appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer;
+}
+.seek-slider::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: var(--seek-track); }
+.seek-slider::-moz-range-track { height: 4px; border-radius: 4px; background: var(--seek-track); }
+.seek-slider::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; border: 0; border-radius: 50%; -webkit-appearance: none; background: #fff; }
 .seek-slider::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: #fff; }
 .secondary-controls { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
 .fit-control { font-size: 12px; white-space: nowrap; }

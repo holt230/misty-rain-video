@@ -196,7 +196,15 @@ let lastBufferedAhead = 0;
 let lastBufferAdvanceAt = 0;
 let stablePlaybackAnchor = -1;
 let directRecoveryStage = 0;
-let directRecoveryActive = false;
+let directRefresh: AbortController | undefined;
+const reconnecting = ref(false);
+
+const cancelDirectRefresh = () => {
+  if (!directRefresh) return;
+  directRefresh.abort();
+  directRefresh = undefined;
+  reconnecting.value = false;
+};
 let lastAudibleVolume = Math.max(0.1, Math.min(1, Number(localStorage.getItem('misty_rain_player_volume')) || 1));
 let audioOutputNeedsReset = true;
 let pageWasHidden = false;
@@ -206,10 +214,10 @@ let introSkipped = false;
 let episodeCompletionHandled = false;
 const videoInstanceKey = ref(0);
 const isMobilePlaybackDevice = typeof window !== 'undefined'
-  && (window.matchMedia('(max-width: 820px), (max-height: 600px) and (pointer: coarse)').matches || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
+  && (isIOSPlaybackDevice || /Android/i.test(navigator.userAgent) || window.matchMedia('(pointer: coarse)').matches);
 const { fullscreen, notice: fullscreenNotice, toggleFullscreen, exitFullscreen } =
   usePlayerFullscreen(() => playerWindowRef.value, () => videoRef.value, () => props.isOpen);
-const { immersive, immersiveStyle, landscape, toggleWebFullscreen, resetLandscape } = useMobileLandscape(isMobilePlaybackDevice, () => props.isOpen, () => fullscreen.value);
+const { immersive, immersiveStyle, rotation, toggleWebFullscreen, resetLandscape } = useMobileLandscape(isMobilePlaybackDevice, () => props.isOpen, () => fullscreen.value);
 watch(() => props.isOpen, open => { if (!open) brightness.value = 1; });
 let fullscreenRequestPending = false;
 const toggleImmersivePlayback = async () => {
@@ -430,6 +438,7 @@ const releaseSystemMediaSession = () => {
 };
 
 const stopVideo = (resetAudioOutput = false) => {
+  cancelDirectRefresh();
   stereoProbe?.abort();
   activeWarmController?.abort();
   activeWarmController = undefined;
@@ -448,7 +457,7 @@ const stopVideo = (resetAudioOutput = false) => {
   lastBufferAdvanceAt = 0;
   stablePlaybackAnchor = -1;
   directRecoveryStage = 0;
-  directRecoveryActive = false;
+  reconnecting.value = false;
   sourceAttachSequence += 1;
   playAttemptSequence += 1;
   playbackStarting.value = false;
@@ -705,6 +714,7 @@ const attachSource = async (
   checkStereo = true,
   warmedStereo?: Promise<PlaybackSource>
 ) => {
+  cancelDirectRefresh();
   const attachSequence = ++sourceAttachSequence;
   stereoProbe?.abort();
   let preloadedVideo: HTMLVideoElement | null = null;
@@ -952,9 +962,7 @@ const handleTimeUpdate = () => {
   const video = videoRef.value;
   if (video && Number.isFinite(video.currentTime)) {
     if (video.currentTime > lastPlaybackPosition + 0.02) {
-      lastPlaybackPosition = video.currentTime;
-      lastPlaybackProgressAt = Date.now();
-      clearBufferingIndicator();
+      recordPlaybackProgress(video, Date.now());
     } else if (video.currentTime < lastPlaybackPosition - 0.25) {
       lastPlaybackPosition = video.currentTime;
       lastPlaybackProgressAt = Date.now();
@@ -998,6 +1006,13 @@ const handleTimeUpdate = () => {
 
 const handlePause = () => {
   const video = videoRef.value;
+  if (reconnecting.value && !directRefresh && !playbackHasStarted.value) return;
+  // A failed media element can emit pause before error. Keep that recovery,
+  // but respect a user pause while a stalled stream is being renewed.
+  if (!video?.error) {
+    cancelDirectRefresh();
+    reconnecting.value = false;
+  }
   clearBufferingIndicator();
   playbackStarting.value = false;
   if (phase.value !== 'ready' || video?.ended) return;
@@ -1039,6 +1054,7 @@ const handleVisibilityChange = () => {
   if (!props.isOpen) return;
   const video = videoRef.value;
   if (document.visibilityState === 'hidden') {
+    cancelDirectRefresh();
     if (video && !video.paused) {
       backgroundResumeAt = Number.isFinite(video.currentTime) ? video.currentTime : 0;
       video.pause();
@@ -1105,8 +1121,12 @@ const handleMetadata = () => {
 };
 
 const handleSeeking = () => {
+  cancelDirectRefresh();
   lastPlaybackProgressAt = Date.now();
   lastPlaybackPosition = videoRef.value?.currentTime || 0;
+  stablePlaybackAnchor = -1;
+  lastBufferedAhead = videoRef.value ? bufferedEndAt(videoRef.value) : 0;
+  lastBufferAdvanceAt = 0;
   clearBufferingIndicator();
 };
 
@@ -1121,6 +1141,8 @@ const revealPlaybackNotice = async () => {
 };
 
 const interruptPlayback = (message: string) => {
+  cancelDirectRefresh();
+  reconnecting.value = false;
   const video = videoRef.value;
   interruptionPosition.value = video && Number.isFinite(video.currentTime) && video.currentTime > 0
     ? video.currentTime : Math.max(interruptionPosition.value, lastPlaybackPosition);
@@ -1139,14 +1161,27 @@ const interruptPlayback = (message: string) => {
 
 const bufferedEndAt = (video: HTMLVideoElement) => {
   const ranges = video.buffered;
-  if (!ranges?.length) return 0;
   const position = Number.isFinite(video.currentTime) ? video.currentTime : lastPlaybackPosition;
-  for (let index = 0; index < ranges.length; index += 1) {
+  for (let index = 0; index < (ranges?.length ?? 0); index += 1) {
     const start = ranges.start(index);
     const end = ranges.end(index);
-    if (position >= start - 1 && position <= end + 1) return end;
+    if (position >= start - .1 && position <= end + .1) return end;
   }
-  return ranges.end(ranges.length - 1);
+  return 0;
+};
+
+const recordPlaybackProgress = (video: HTMLVideoElement, now: number) => {
+  cancelDirectRefresh();
+  reconnecting.value = false;
+  lastPlaybackPosition = video.currentTime;
+  lastPlaybackProgressAt = now;
+  const end = bufferedEndAt(video);
+  if (end > lastBufferedAhead + .1) lastBufferAdvanceAt = now;
+  lastBufferedAhead = end;
+  if (stablePlaybackAnchor < 0 || video.currentTime < stablePlaybackAnchor) stablePlaybackAnchor = video.currentTime;
+  else if (!video.seeking && video.currentTime - stablePlaybackAnchor >= 5) directRecoveryStage = 0;
+  interruptionPosition.value = video.currentTime;
+  clearBufferingIndicator();
 };
 
 const isHighBitrateSource = (source?: PlaybackSource | null) => Boolean(
@@ -1154,84 +1189,62 @@ const isHighBitrateSource = (source?: PlaybackSource | null) => Boolean(
 );
 
 const recoverDirectPlayback = async (fallbackMessage: string) => {
+  if (directRefresh || !props.isOpen || phase.value !== 'ready') return;
   const current = selectedSource.value;
   const activeSession = session.value;
-  const episode = currentEpisode.value;
   const video = videoRef.value;
-  if (directRecoveryActive || !props.isOpen || phase.value !== 'ready' || !navigator.onLine
-    || !current || current.delivery !== 'direct' || !activeSession || !episode) {
+  if (!navigator.onLine || current?.delivery !== 'direct' || !activeSession || !video) {
     interruptPlayback(fallbackMessage);
     return;
   }
-  const resumeAt = video && Number.isFinite(video.currentTime) && video.currentTime > 0
+  const resumeAt = Number.isFinite(video.currentTime) && video.currentTime > 0
     ? video.currentTime : Math.max(interruptionPosition.value, lastPlaybackPosition);
   interruptionPosition.value = resumeAt;
+  const attachSequence = sourceAttachSequence;
+  const isCurrent = () => props.isOpen && phase.value === 'ready' && sourceAttachSequence === attachSequence
+    && videoRef.value === video && selectedSource.value === current;
+  reconnecting.value = true;
+  playbackStarting.value = true;
+  prolongedBuffering.value = false;
 
-  // Stage 1: silently refresh the signed direct URL and resume in place.
+  let next: PlaybackSource | undefined;
   if (directRecoveryStage === 0) {
-    directRecoveryActive = true;
-    directRecoveryStage = 1;
-    const sequence = requestSequence;
-    playbackStarting.value = true;
-    toast.show(`${current.label} 直连波动，正在自动续连…`, '⟳', 2600);
+    const controller = new AbortController();
+    directRefresh = controller;
     try {
-      const refreshed = await QuarkStreamService.prepareEpisode(activeSession.sessionId, episode.fid, { nativeHls: nativeHlsSupported });
-      if (sequence !== requestSequence || !props.isOpen || phase.value !== 'ready' || currentEpisode.value?.fid !== episode.fid) return;
-      playback.value = refreshed;
-      const nextDirect = refreshed.sources.find(source => source.resolution === current.resolution && source.delivery === 'direct');
-      if (nextDirect) {
-        selectedSourceId.value = nextDirect.id;
-        directRecoveryActive = false;
-        await attachSource(nextDirect, resumeAt, true, false, false);
-        return;
-      }
-      const nextProxy = refreshed.sources.find(source => source.resolution === current.resolution && source.delivery === 'proxy');
-      if (nextProxy) {
-        directRecoveryStage = 2;
-        selectedSourceId.value = nextProxy.id;
-        toast.show(`直连暂不可用，已自动切换 ${nextProxy.label} 中转续播`, '✓', 3200);
-        directRecoveryActive = false;
-        await attachSource(nextProxy, resumeAt, true, false, false);
-        return;
-      }
+      // Keep the media element attached while requesting a new signature. If
+      // the old video starts moving again, the watchdog abandons this request.
+      next = await QuarkStreamService.reconnectDirectSource(activeSession.sessionId, current,
+        AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]));
     } catch {
-      // Fall through to same-resolution proxy fallback or error screen.
+      // The same-quality proxy is the next step if direct signing failed.
     } finally {
-      directRecoveryActive = false;
+      if (directRefresh === controller) directRefresh = undefined;
     }
+    if (controller.signal.aborted || !isCurrent()) return;
   }
-
-  // Stage 2: switch to same-resolution server proxy (keeps 4K quality with TV UA + auto-refresh).
-  const latestSource = selectedSource.value || current;
-  if (directRecoveryStage === 1 && latestSource.delivery === 'direct' && latestSource.proxyUrl && props.isOpen && phase.value === 'ready') {
-    directRecoveryActive = true;
-    directRecoveryStage = 2;
-    const proxySource: PlaybackSource = { ...latestSource, delivery: 'proxy', url: latestSource.proxyUrl };
-    if (playback.value) {
-      playback.value = {
-        ...playback.value,
-        sources: playback.value.sources.map(item => item.id === latestSource.id ? proxySource : item)
-      };
-    }
-    selectedSourceId.value = proxySource.id;
-    toast.show(`直连不稳定，已自动切换 ${latestSource.label} 中转续播`, '✓', 3200);
-    try {
-      await attachSource(proxySource, resumeAt, true, false, false);
-      return;
-    } catch {
-      // Fall through to interruption UI below.
-    } finally {
-      directRecoveryActive = false;
-    }
+  if (!isCurrent()) return;
+  const source: PlaybackSource | undefined = next ?? (current.proxyUrl
+    ? { ...current, delivery: 'proxy', url: current.proxyUrl } : undefined);
+  if (!source) {
+    interruptPlayback(fallbackMessage);
+    return;
   }
-
-  interruptPlayback(fallbackMessage);
+  directRecoveryStage = next ? 1 : 2;
+  if (playback.value) {
+    playback.value.sources = playback.value.sources.map(item => item.id === source.id ? source : item);
+  }
+  try {
+    await attachSource(source, resumeAt, true, false, false);
+  } catch {
+    if (props.isOpen && phase.value === 'ready' && sourceAttachSequence === attachSequence + 1) interruptPlayback(fallbackMessage);
+  }
 };
 
 const monitorPlayback = () => {
   const video = videoRef.value;
   const active = Boolean(props.isOpen && phase.value === 'ready' && video && !video.ended
-    && document.visibilityState === 'visible' && !manualPlayRequired.value && !directRecoveryActive
+    && document.visibilityState === 'visible' && !manualPlayRequired.value
     && (!video.paused || playbackStarting.value));
   if (!active || !video) {
     lastPlaybackProgressAt = Date.now();
@@ -1239,26 +1252,25 @@ const monitorPlayback = () => {
   }
   const now = Date.now();
   if (Math.abs(video.currentTime - lastPlaybackPosition) > .05) {
-    lastPlaybackPosition = video.currentTime;
-    lastPlaybackProgressAt = now;
-    lastBufferedAhead = bufferedEndAt(video);
-    lastBufferAdvanceAt = now;
-    if (stablePlaybackAnchor < 0) stablePlaybackAnchor = video.currentTime;
-    else if (Math.abs(video.currentTime - stablePlaybackAnchor) >= 5) directRecoveryStage = 0;
-    interruptionPosition.value = video.currentTime;
-    clearBufferingIndicator();
+    recordPlaybackProgress(video, now);
     return;
   }
+  if (directRefresh) return;
   if (!lastPlaybackProgressAt) lastPlaybackProgressAt = now;
   const bufferedEnd = bufferedEndAt(video);
   if (bufferedEnd > lastBufferedAhead + .1) {
     lastBufferedAhead = bufferedEnd;
     lastBufferAdvanceAt = now;
   }
+  const source = selectedSource.value;
+  const canRecoverDirect = Boolean(navigator.onLine && source?.delivery === 'direct' && source.proxyUrl
+    && isHighBitrateSource(source) && (playbackHasStarted.value || reconnecting.value));
   const health = playbackHealth({
     active,
     elapsedMs: now - lastPlaybackProgressAt,
-    highBitrate: isHighBitrateSource(selectedSource.value),
+    highBitrate: isHighBitrateSource(source),
+    canRecoverDirect: canRecoverDirect && !video.seeking && video.readyState <= HTMLMediaElement.HAVE_CURRENT_DATA
+      && bufferedEnd - video.currentTime <= .25,
     bufferAdvancing: lastBufferAdvanceAt > 0 && now - lastBufferAdvanceAt < 15_000
   });
   if (health === 'interrupted') {
@@ -1274,7 +1286,7 @@ const monitorPlayback = () => {
   }
   if (health === 'buffering' || health === 'stalled') playbackStarting.value = true;
   prolongedBuffering.value = health === 'stalled';
-  if (prolongedBuffering.value && !fullscreenNoticeRevealed) {
+  if (prolongedBuffering.value && !canRecoverDirect && !reconnecting.value && !fullscreenNoticeRevealed) {
     fullscreenNoticeRevealed = true;
     void revealPlaybackNotice();
   }
@@ -1282,7 +1294,7 @@ const monitorPlayback = () => {
 
 const handleVideoError = () => {
   if (phase.value !== 'ready') return;
-  if (speculativeSourceSequence === sourceAttachSequence || directRecoveryActive) return;
+  if (speculativeSourceSequence === sourceAttachSequence || directRefresh) return;
   if (stereoStream.value && videoRef.value?.error) {
     const original = sources.value.find(source => source.id === stereoStream.value?.id);
     stereoStream.value = null;
@@ -1454,7 +1466,8 @@ const changeQuality = async (source: PlaybackSource) => {
   const resumeAt = video?.currentTime || 0;
   const shouldPlay = playbackStarting.value || Boolean(video && !video.paused);
   directRecoveryStage = 0;
-  directRecoveryActive = false;
+  cancelDirectRefresh();
+  reconnecting.value = false;
   selectedSourceId.value = source.id;
   compatibleAudioError.value = '';
   if (!source.audioCompatibility) {
@@ -1685,7 +1698,7 @@ defineExpose({ retry, dismissLayer });
   <div
     class="player-backdrop"
     ref="dialogRef"
-    :class="{ active: isOpen, 'landscape-inline': immersive, 'mobile-player': isMobilePlaybackDevice }"
+    :class="{ active: isOpen, 'landscape-inline': immersive, 'rotated-player': rotation !== 0 }"
     :style="immersiveStyle"
     role="dialog"
     aria-modal="true"
@@ -1761,7 +1774,7 @@ defineExpose({ retry, dismissLayer });
             <MobilePlaybackControls
               v-if="videoRef && phase === 'ready' && !manualPlayRequired"
               :video="videoRef" :loading="playbackStarting" :hls="hlsRef" :username="username" :expanded="immersive" :desktop="!isMobilePlaybackDevice" :danmaku-enabled="danmakuControls?.enabled" :has-episodes="episodes.length > 1"
-              :title="media.title" :episode-title="currentEpisode ? episodeStatus : undefined" :picture-fit="pictureFit" :landscape="landscape" :brightness="brightness"
+              :title="media.title" :episode-title="currentEpisode ? episodeStatus : undefined" :picture-fit="pictureFit" :rotation="rotation" :brightness="brightness"
               @fullscreen="toggleImmersivePlayback" @danmaku="danmakuControls?.toggle()" @back="back" @picture-fit="pictureFit = pictureFit === 'contain' ? 'cover' : 'contain'"
               @episodes="openEpisodeSheet" @settings="settingsExpanded = true" @lock-change="controlsLocked = $event"
               @brightness="brightness = $event"
@@ -1824,9 +1837,9 @@ defineExpose({ retry, dismissLayer });
             >
               <span class="playback-starting-pill">
                 <LoaderCircle aria-hidden="true" />
-                {{ playbackHasStarted ? '正在缓冲…' : prolongedBuffering ? '视频连接时间较长…' : '正在连接视频…' }}
+                {{ reconnecting ? '正在恢复播放…' : playbackHasStarted ? '正在缓冲…' : prolongedBuffering ? '视频连接时间较长…' : '正在连接视频…' }}
               </span>
-              <button v-if="prolongedBuffering" type="button" class="buffer-retry" @click="retry">重新连接</button>
+              <button v-if="prolongedBuffering && !reconnecting" type="button" class="buffer-retry" @click="retry">重新连接</button>
             </div>
           </div>
 
@@ -2097,7 +2110,7 @@ defineExpose({ retry, dismissLayer });
 .player-backdrop { position: fixed; top: var(--player-top, 0px); left: var(--player-left, 0px); width: var(--player-width, 100%); height: var(--player-height, 100dvh); z-index: 1400; display: grid; place-items: center; padding: 0; background: var(--liquid-canvas); opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; }
 .player-backdrop.active { opacity: 1; visibility: visible; }
 .player-backdrop:not(.active) { display: none; }
-.player-window { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; border: 0; color: var(--text-primary); background: var(--liquid-canvas); }
+.player-window { --playback-left: max(16px, var(--safe-area-left)); --playback-right: max(16px, var(--safe-area-right)); container: playback / inline-size; position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; border: 0; color: var(--text-primary); background: var(--liquid-canvas); }
 .player-window:fullscreen { width: 100vw; height: 100dvh; max-width: none; margin: 0; background: #000; }
 .player-header { display: flex; flex-shrink: 0; min-height: 80px; align-items: center; justify-content: space-between; gap: 16px; padding: 15px 24px; border-bottom: 1px solid var(--divider); background: transparent; }
 .title-block, .header-actions { display: flex; align-items: center; gap: 12px; }
@@ -2221,8 +2234,8 @@ defineExpose({ retry, dismissLayer });
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes loading-wave { 0%, 100% { opacity: .45; transform: scaleY(.45); } 50% { opacity: 1; transform: scaleY(1); } }
 @media (max-width: 1000px) and (min-width: 821px) { .player-layout { grid-template-columns: minmax(0, 1fr) 255px; } .source-badge { display: none; } .player-toolbar .toolbar-chevron { display: none; } }
-@media (max-width: 820px) {
-  .player-backdrop { padding: 0; place-items: stretch; background: rgb(0 0 0 / .58); }
+@media (max-width: 820px) { .player-backdrop { padding: 0; place-items: stretch; background: rgb(0 0 0 / .58); } }
+@container playback (max-width: 820px) {
   .player-header { min-height: calc(72px + var(--safe-area-top)); padding: calc(10px + var(--safe-area-top)) calc(18px + var(--safe-area-right)) 10px calc(18px + var(--safe-area-left)); }
   .source-badge { display: none; }
   .title-copy h2 { font-size: 1.06rem; }
@@ -2261,7 +2274,7 @@ defineExpose({ retry, dismissLayer });
   .episode-latest { top: -5px; right: -4px;  color: var(--accent-ink); }
   .episode-copy { display: none; }
 }
-@media (max-width: 360px) { .episode-list { grid-template-columns: repeat(4, minmax(0, 1fr)); } .player-toolbar button { gap: 5px; padding: 8px; } .player-toolbar button > svg { width: 17px; height: 17px; } }
+@container playback (max-width: 360px) { .episode-list { grid-template-columns: repeat(4, minmax(0, 1fr)); } .player-toolbar button { gap: 5px; padding: 8px; } .player-toolbar button > svg { width: 17px; height: 17px; } }
 .player-backdrop.landscape-inline { height: var(--player-height, 100dvh); padding: 0; background: #000; }
 .landscape-inline .player-window { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; margin: 0; border: 0; border-radius: 0; background: #000; box-shadow: none; }
 .landscape-inline .player-header { display: none; }
@@ -2294,15 +2307,14 @@ defineExpose({ retry, dismissLayer });
   .episode-item { border-radius: 10px; }
   .episode-heading { padding: 24px 16px 16px; }
 }
-@media (max-width: 820px) {
-  .player-window { --playback-left: max(16px, var(--safe-area-left)); --playback-right: max(16px, var(--safe-area-right)); }
+@container playback (max-width: 820px) {
   .player-header { min-height: calc(56px + var(--safe-area-top)); gap: 8px; padding: calc(var(--mobile-header-top-space, 12px) + var(--safe-area-top)) var(--playback-right) 10px var(--playback-left); }
   .title-block { gap: 8px; }
   .title-copy p { font-size: .75rem; color: var(--text-secondary); }
   .player-back-button { margin-inline-start: -8px; }
-  .player-layout { display: block; scroll-padding-top: min(calc(100vw / var(--video-ratio)), calc(var(--player-height, 100dvh) * .55)); }
+  .player-layout { display: block; scroll-padding-top: min(calc(100cqw / var(--video-ratio)), calc(var(--player-content-height, 100dvh) * .55)); }
   .video-column { display: contents; }
-  .video-stage { position: sticky; z-index: 5; top: 0; border-radius: 0; width: 100%; aspect-ratio: var(--video-ratio, 16 / 9); min-height: 0; max-height: calc(var(--player-height, 100dvh) * .55); }
+  .video-stage { position: sticky; z-index: 5; top: 0; border-radius: 0; width: 100%; aspect-ratio: var(--video-ratio, 16 / 9); min-height: 0; max-height: calc(var(--player-content-height, 100dvh) * .55); }
   .playback-actions { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; padding: 10px var(--playback-right) 12px var(--playback-left); }
   .playback-actions:empty { display: none; }
   .playback-actions :deep(.danmaku-controls) { flex: 0 0 auto; }
@@ -2324,15 +2336,26 @@ defineExpose({ retry, dismissLayer });
   .episode-panel.sheet-open { inset: auto max(12px, var(--safe-area-right)) max(12px, var(--safe-area-bottom)) max(12px, var(--safe-area-left)); width: auto; height: 65%; border-radius: 24px; padding-bottom: 12px; }
   .episode-panel.sheet-open .episode-list { flex: 1; min-height: 0; overflow-y: auto; }
 }
+.landscape-inline .video-column { display: block; }
 .landscape-inline .video-stage { position: relative; max-height: none; min-height: 0; height: 100%; }
-.landscape-inline .playback-settings { display: flex; inset: 0 0 0 auto; width: min(360px, 78vw); max-height: 100%; border-radius: 0; }
+.landscape-inline .playback-settings { display: flex; inset: 0 0 0 auto; width: min(360px, 78%); max-height: 100%; border-radius: 0; }
 .landscape-inline .settings-panel-heading { padding: max(12px, var(--player-inset-top, 0px)) calc(16px + var(--player-inset-right, 0px)) 12px 16px; }
 .landscape-inline .settings-panel-body { padding: 16px calc(16px + var(--player-inset-right, 0px)) calc(16px + var(--player-inset-bottom, 0px)) 16px; }
-.landscape-inline .episode-panel.sheet-open { display: flex; inset: 0 0 0 auto; width: min(360px, 78vw); height: 100%; border-radius: 0; }
+.landscape-inline .episode-panel.sheet-open { display: flex; inset: 0 0 0 auto; width: min(360px, 78%); height: 100%; border-radius: 0; }
 .landscape-inline .episode-panel.sheet-open .episode-heading { padding-top: max(12px, var(--player-inset-top, 0px)); padding-right: calc(16px + var(--player-inset-right, 0px)); }
 .landscape-inline .episode-panel.sheet-open .episode-list { grid-template-columns: minmax(0, 1fr); gap: 6px; padding-right: calc(12px + var(--player-inset-right, 0px)); padding-bottom: calc(16px + var(--player-inset-bottom, 0px)); }
 .landscape-inline .episode-panel.sheet-open .episode-item { min-height: 58px; grid-template-columns: 40px minmax(0, 1fr); gap: 10px; padding: 9px; border-color: transparent; background: transparent; }
 .landscape-inline .episode-panel.sheet-open .episode-item.active { border-color: rgb(var(--accent-rgb) / .35); background: var(--glass-bg-active); }
 .landscape-inline .episode-panel.sheet-open .episode-number { width: 40px; height: 40px; min-height: 40px; border-radius: 8px; background: var(--glass-bg); }
 .landscape-inline .episode-panel.sheet-open .episode-copy { display: grid; }
+.rotated-player { overflow: hidden; }
+.rotated-player .player-window {
+  position: absolute; inset: 50% auto auto 50%;
+  width: var(--player-height); height: var(--player-width); max-width: none; margin: 0;
+  transform: translate(-50%, -50%) rotate(var(--player-rotation));
+  --safe-area-top: var(--player-inset-top);
+  --safe-area-right: var(--player-inset-right);
+  --safe-area-bottom: var(--player-inset-bottom);
+  --safe-area-left: var(--player-inset-left);
+}
 </style>

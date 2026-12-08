@@ -234,6 +234,32 @@ test('原生 HLS 能力经 API 传递，清单入口只返回 302，服务器不
   }
 });
 
+test('直连续签只更新同画质同格式，保持其他画质及会话凭证不变', async () => {
+  const gateway = makeGateway({ format: 'm3u8' });
+  const playData = (resolution, format, revision) => ({
+    video_list: [{ resolution, video_info: { url: `https://media.example.test/${revision}.${format}`, format } }]
+  });
+  gateway.tvPlaybackClient.getStreaming = async () => ({
+    video_list: [...playData('4k', 'm3u8', 'old').video_list, ...playData('super', 'm3u8', 'other').video_list]
+  });
+  const prepared = await gateway.prepareEpisode('session', 'episode', admin, undefined, { nativeHls: true });
+  const [source, other] = prepared.sources;
+  const reconnect = user => api({ gateway, method: 'POST', url: source.url + '/reconnect', user });
+  gateway.fetchMedia = () => { throw new Error('reconnect must not read any media bytes'); };
+  gateway.tvPlaybackClient.getStreaming = async () => playData('4k', 'm3u8', 'fresh');
+  assert.equal((await reconnect({ username: 'other', folder: 'other', role: 'user' })).statusCode, 403);
+  const response = await reconnect(admin);
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(Object.keys(JSON.parse(response.body).data), ['revision']);
+  assert.equal(await gateway.getDirectStreamUrl('session', source.id), 'https://media.example.test/fresh.m3u8');
+  assert.equal(await gateway.getDirectStreamUrl('session', other.id), 'https://media.example.test/other.m3u8');
+  for (const bad of [playData('4k', 'm3u8', 'fresh'), playData('super', 'm3u8', 'lower'), playData('4k', 'mp4', 'other-format')]) {
+    gateway.tvPlaybackClient.getStreaming = async () => bad;
+    assert.equal((await reconnect(admin)).statusCode, 409);
+    assert.equal(await gateway.getDirectStreamUrl('session', source.id), 'https://media.example.test/fresh.m3u8');
+  }
+});
+
 test('旧客户端和非布尔能力值不能意外启用 HLS 直连', async () => {
   for (const body of [undefined, { nativeHls: 'true' }, { nativeHls: false }]) {
     const gateway = makeGateway({ format: 'm3u8' });
