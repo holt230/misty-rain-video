@@ -98,11 +98,11 @@ test('mobile controls play, pause, seek without time updates overriding a drag, 
     range.dispatchEvent(event('change')); await nextTick(); assert.equal(view.media.currentTime, 65);
     range.value = '80'; range.dispatchEvent(event('input')); await nextTick();
     range.dispatchEvent(event('pointercancel')); await nextTick(); assert.equal(range.value, '65');
-    button('全屏播放').click(); await nextTick(); assert.ok(button('退出全屏'));
+    button('横屏播放').click(); await nextTick(); assert.ok(button('返回竖屏'));
     button('弹幕').click(); await nextTick(); assert.equal(button('弹幕').getAttribute('aria-checked'), 'true');
-    button('退出全屏').click(); await nextTick(); assert.equal(view.toggles, 2);
+    button('返回竖屏').click(); await nextTick(); assert.equal(view.toggles, 2);
     assert.equal(button('弹幕'), null); assert.equal(view.props.danmakuEnabled, true);
-    assert.ok(button('全屏播放'));
+    assert.ok(button('横屏播放'));
   } finally { view.app.unmount(); }
 });
 test('subtitle selection leaves metadata tracks alone; mute can restore zero volume', async () => {
@@ -238,7 +238,7 @@ test('play rejection is visible and replaced video no longer controls the UI', a
     assert.equal(replacement.paused, false);
   } finally { view.app.unmount(); }
 });
-test('真实旋转进入横屏，竖屏网页全屏不交换尺寸，退出和关闭正确重置', async () => {
+test('锁定方向时按钮切换播放器横竖屏，真实旋转时不重复旋转', async () => {
   document.body.innerHTML = '<div id="mount"></div>';
   const resize = (width, height) => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: width });
@@ -246,22 +246,69 @@ test('真实旋转进入横屏，竖屏网页全屏不交换尺寸，退出和�
     window.dispatchEvent(event('resize'));
   };
   resize(402, 874);
+  const rootStyle = document.documentElement.style;
+  const screenOrientation = Object.getOwnPropertyDescriptor(window.screen, 'orientation');
+  const orientation = Object.assign(new window.EventTarget(), { angle: 90 });
+  Object.defineProperty(window.screen, 'orientation', { configurable: true, value: orientation });
+  rootStyle.setProperty('--safe-area-top', '59px');
+  rootStyle.setProperty('--safe-area-bottom', '34px');
   const props = reactive({ open: true }); let layout;
   const app = createApp({ setup() { layout = useMobileLandscape(true, () => props.open); return () => h('div'); } }); app.mount('#mount');
   try {
     assert.equal(layout.immersive.value, false);
     layout.toggleWebFullscreen(); assert.equal(layout.immersive.value, true);
-    assert.deepEqual(layout.immersiveStyle.value, { '--player-width': '402px', '--player-height': '874px', '--player-top': '0px', '--player-left': '0px', '--player-inset-top': '0px', '--player-inset-right': '0px', '--player-inset-bottom': '0px', '--player-inset-left': '0px' });
+    assert.equal(layout.rotation.value, 90);
+    assert.equal(layout.immersiveStyle.value['--player-content-height'], '402px');
+    assert.equal(layout.immersiveStyle.value['--player-inset-left'], '59px');
+    assert.equal(layout.immersiveStyle.value['--player-inset-right'], '34px');
+    resize(874, 402);
+    assert.equal(layout.rotation.value, 0);
+    assert.equal(layout.immersive.value, true);
     layout.toggleWebFullscreen(); assert.equal(layout.immersive.value, false);
-    resize(874, 402); assert.equal(layout.immersive.value, true);
-    layout.toggleWebFullscreen(); resize(874, 380); assert.equal(layout.immersive.value, false);
+    assert.equal(layout.rotation.value, -90);
+    resize(874, 380); assert.equal(layout.rotation.value, -90);
+    layout.toggleWebFullscreen(); assert.equal(layout.rotation.value, 0);
+    layout.toggleWebFullscreen(); assert.equal(layout.rotation.value, -90);
+    orientation.angle = 270; orientation.dispatchEvent(event('change'));
+    assert.equal(layout.rotation.value, 90);
+    assert.equal(layout.immersive.value, false);
     resize(402, 874); resize(874, 402); assert.equal(layout.immersive.value, true);
     resize(402, 874); layout.toggleWebFullscreen();
-    props.open = false; await nextTick(); assert.equal(layout.immersive.value, false);
+    props.open = false; await nextTick(); assert.equal(layout.immersive.value, false); assert.equal(layout.rotation.value, 0);
     props.open = true; await nextTick(); assert.equal(layout.immersive.value, false);
-  } finally { app.unmount(); }
+  } finally {
+    app.unmount();
+    rootStyle.removeProperty('--safe-area-top');
+    rootStyle.removeProperty('--safe-area-bottom');
+    if (screenOrientation) Object.defineProperty(window.screen, 'orientation', screenOrientation);
+    else delete window.screen.orientation;
+  }
   const before = layout.immersiveStyle.value;
   resize(874, 402); assert.equal(layout.immersiveStyle.value, before);
+});
+
+test('站内旋转后手势按播放器坐标识别，左侧调亮度、右侧双击快进', async () => {
+  const view = mount();
+  const brightness = [];
+  view.props.onBrightness = level => brightness.push(level);
+  view.props.expanded = true;
+  view.props.rotation = 90;
+  view.media.getBoundingClientRect = () => ({ left: 10, top: 20, width: 400, height: 800 });
+  const touch = (type, clientX, clientY) => Object.assign(new dom.window.Event(type, { cancelable: true }),
+    { pointerType: 'touch', pointerId: 9, clientX, clientY });
+  try {
+    await nextTick();
+    await view.media.play();
+    view.media.currentTime = 60;
+    view.media.dispatchEvent(touch('pointerdown', 240, 120));
+    view.media.dispatchEvent(touch('pointermove', 170, 120));
+    view.media.dispatchEvent(touch('pointerup', 170, 120));
+    assert.ok(brightness[0] < 1 && brightness[0] >= .2);
+    assert.equal(view.media.currentTime, 60);
+    view.media.dispatchEvent(new dom.window.MouseEvent('dblclick', { clientX: 110, clientY: 740, cancelable: true }));
+    assert.equal(view.media.currentTime, 70);
+    assert.equal(view.media.paused, false);
+  } finally { view.app.unmount(); }
 });
 test('speed selection persists, long press restores the selected speed and locking prevents video gestures', async () => {
   localStorage.clear();

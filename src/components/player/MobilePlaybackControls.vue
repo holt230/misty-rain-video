@@ -4,7 +4,7 @@ import { activeSubtitleTrack, selectSubtitleTrack, subtitleTrackOptions, subtitl
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { ArrowLeft, LockKeyhole, UnlockKeyhole, ListVideo, MessageSquareText, SlidersHorizontal, Expand, Shrink, Pause, Play, RotateCcw, RotateCw, Sun, Volume2, VolumeX } from '@lucide/vue';
 
-const props = withDefaults(defineProps<{ video: HTMLVideoElement; expanded: boolean; landscape?: boolean; brightness?: number; loading?: boolean; desktop?: boolean; danmakuEnabled?: boolean; hasEpisodes?: boolean; title?: string; episodeTitle?: string; pictureFit?: 'contain' | 'cover'; hls?: Hls | null; username?: string }>(), { hasEpisodes: true });
+const props = withDefaults(defineProps<{ video: HTMLVideoElement; expanded: boolean; rotation?: number; brightness?: number; loading?: boolean; desktop?: boolean; danmakuEnabled?: boolean; hasEpisodes?: boolean; title?: string; episodeTitle?: string; pictureFit?: 'contain' | 'cover'; hls?: Hls | null; username?: string }>(), { hasEpisodes: true });
 const emit = defineEmits<{ (e: 'fullscreen'): void; (e: 'danmaku'): void; (e: 'back'): void; (e: 'picture-fit'): void; (e: 'episodes'): void; (e: 'settings'): void; (e: 'lock-change', value: boolean): void; (e: 'brightness', value: number): void }>();
 const visible = ref(true);
 const paused = ref(true);
@@ -14,6 +14,9 @@ const time = ref(0);
 const duration = ref(0);
 const scrubbing = ref(false);
 const bufferedTrack = ref('');
+const fullscreenLabel = computed(() => props.desktop
+  ? (props.expanded ? '退出全屏' : '全屏播放')
+  : (props.expanded ? '返回竖屏' : '横屏播放'));
 const seekSliderStyle = computed(() => {
   if (duration.value <= 0) return {};
   const played = Math.min(100, Math.max(0, (time.value / duration.value) * 100));
@@ -139,6 +142,16 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
     subtitles.value = subtitleTrackOptions(video, hls);
     subtitle.value = activeSubtitleTrack(video, hls);
   };
+  const videoPoint = ({ clientX, clientY }: MouseEvent) => {
+    const rect = video.getBoundingClientRect();
+    if (props.rotation === 90) {
+      return { x: clientY - rect.top, y: rect.left + rect.width - clientX, width: rect.height, height: rect.width };
+    }
+    if (props.rotation === -90) {
+      return { x: rect.top + rect.height - clientY, y: clientX - rect.left, width: rect.height, height: rect.width };
+    }
+    return { x: clientX - rect.left, y: clientY - (rect.top || 0), width: rect.width, height: rect.height };
+  };
   const playback = () => { if (video.paused) cancelPress(); sync(); reveal(); };
   let pressTimer: ReturnType<typeof setTimeout> | undefined;
   let initialRate = 1;
@@ -184,7 +197,8 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
     suppressTap = false;
     touchTapPending = true;
     pointerId = event.pointerId;
-    origin = { x: event.clientX, y: event.clientY };
+    const start = videoPoint(event);
+    origin = { x: start.x, y: start.y };
     if (locked.value || video.paused || (event.button !== undefined && event.button !== 0)) return;
     pressTimer = setTimeout(() => {
       if (locked.value || video.paused || !touchTapPending) return;
@@ -197,15 +211,15 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
   const movePress = (event: PointerEvent) => {
     if (event.pointerType === 'mouse') { reveal(); return; }
     if (event.pointerId !== pointerId || (!touchTapPending && !swipe)) return;
-    const dx = Math.abs(event.clientX - origin.x);
-    const dy = origin.y - event.clientY;
+    const frame = videoPoint(event);
+    const dx = Math.abs(frame.x - origin.x);
+    const dy = origin.y - frame.y;
     if (!swipe) {
       const distance = Math.abs(dy);
       if (distance < 14 && dx < 14) return;
       if (!swipeEnabled.value || boosted.value || distance < dx * 1.3) { cancelPress(); return; }
-      const frame = video.getBoundingClientRect();
       if (!frame.width || !frame.height) { cancelPress(); return; }
-      const kind = origin.x < frame.left + frame.width / 2 ? 'brightness' : 'volume';
+      const kind = origin.x < frame.width / 2 ? 'brightness' : 'volume';
       const initial = kind === 'brightness' ? props.brightness ?? 1 : video.muted ? 0 : video.volume;
       swipe = { kind, initial, distance: clamp(frame.height * .72, 170, 360) };
       endPress(); touchTapPending = false; previousTouchTap = undefined;
@@ -262,14 +276,15 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
   };
   const stopLockWatch = watch(locked, cancelPress);
   const stopSwipeWatch = watch(swipeEnabled, value => { if (!value) cancelPress(); });
+  const stopRotationWatch = watch(() => props.rotation, cancelPress);
   const doubleTap = (event: Event) => {
     if (locked.value) return;
     event.preventDefault();
     const mouseEvt = event as MouseEvent;
     if (typeof mouseEvt.clientX === 'number') {
-      const rect = video.getBoundingClientRect();
-      if (rect.width > 0) {
-        const xRatio = (mouseEvt.clientX - rect.left) / rect.width;
+      const frame = videoPoint(mouseEvt);
+      if (frame.width > 0) {
+        const xRatio = frame.x / frame.width;
         if (xRatio < 0.35) {
           seekBy(-10);
           return;
@@ -348,7 +363,7 @@ watch([() => props.video, () => props.hls] as const, ([video, hls]) => {
     video.removeEventListener('emptied', resetBuffer);
     ['play', 'pause', 'ended'].forEach(event => video.removeEventListener(event, playback));
     ['addtrack', 'removetrack', 'change'].forEach(event => video.textTracks.removeEventListener(event, syncTracks));
-    cancelPress(); stopLockWatch(); stopSwipeWatch();
+    cancelPress(); stopLockWatch(); stopSwipeWatch(); stopRotationWatch();
     video.removeEventListener('click', click);
     video.removeEventListener('pointerdown', startPress);
     video.removeEventListener('pointermove', movePress);
@@ -418,8 +433,8 @@ onBeforeUnmount(() => {
       <select aria-label="播放倍速" :value="speed" @change="changeSpeed"><option v-for="rate in rates" :key="rate" :value="rate">{{ rate }}×</option></select>
       <button
         type="button"
-        :aria-label="expanded ? '退出全屏' : '全屏播放'"
-        :title="expanded ? '退出全屏 (F)' : '全屏播放 (F)'"
+        :aria-label="fullscreenLabel"
+        :title="desktop ? `${fullscreenLabel} (F)` : fullscreenLabel"
         @click="emit('fullscreen')"
       >
         <Shrink v-if="expanded" />

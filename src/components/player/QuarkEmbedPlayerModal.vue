@@ -214,10 +214,10 @@ let introSkipped = false;
 let episodeCompletionHandled = false;
 const videoInstanceKey = ref(0);
 const isMobilePlaybackDevice = typeof window !== 'undefined'
-  && (window.matchMedia('(max-width: 820px), (max-height: 600px) and (pointer: coarse)').matches || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent));
+  && (isIOSPlaybackDevice || /Android/i.test(navigator.userAgent) || window.matchMedia('(pointer: coarse)').matches);
 const { fullscreen, notice: fullscreenNotice, toggleFullscreen, exitFullscreen } =
   usePlayerFullscreen(() => playerWindowRef.value, () => videoRef.value, () => props.isOpen);
-const { immersive, immersiveStyle, landscape, toggleWebFullscreen, resetLandscape } = useMobileLandscape(isMobilePlaybackDevice, () => props.isOpen, () => fullscreen.value);
+const { immersive, immersiveStyle, rotation, toggleWebFullscreen, resetLandscape } = useMobileLandscape(isMobilePlaybackDevice, () => props.isOpen, () => fullscreen.value);
 watch(() => props.isOpen, open => { if (!open) brightness.value = 1; });
 let fullscreenRequestPending = false;
 const toggleImmersivePlayback = async () => {
@@ -1698,7 +1698,7 @@ defineExpose({ retry, dismissLayer });
   <div
     class="player-backdrop"
     ref="dialogRef"
-    :class="{ active: isOpen, 'landscape-inline': immersive, 'mobile-player': isMobilePlaybackDevice }"
+    :class="{ active: isOpen, 'landscape-inline': immersive, 'rotated-player': rotation !== 0 }"
     :style="immersiveStyle"
     role="dialog"
     aria-modal="true"
@@ -1774,7 +1774,7 @@ defineExpose({ retry, dismissLayer });
             <MobilePlaybackControls
               v-if="videoRef && phase === 'ready' && !manualPlayRequired"
               :video="videoRef" :loading="playbackStarting" :hls="hlsRef" :username="username" :expanded="immersive" :desktop="!isMobilePlaybackDevice" :danmaku-enabled="danmakuControls?.enabled" :has-episodes="episodes.length > 1"
-              :title="media.title" :episode-title="currentEpisode ? episodeStatus : undefined" :picture-fit="pictureFit" :landscape="landscape" :brightness="brightness"
+              :title="media.title" :episode-title="currentEpisode ? episodeStatus : undefined" :picture-fit="pictureFit" :rotation="rotation" :brightness="brightness"
               @fullscreen="toggleImmersivePlayback" @danmaku="danmakuControls?.toggle()" @back="back" @picture-fit="pictureFit = pictureFit === 'contain' ? 'cover' : 'contain'"
               @episodes="openEpisodeSheet" @settings="settingsExpanded = true" @lock-change="controlsLocked = $event"
               @brightness="brightness = $event"
@@ -2110,7 +2110,7 @@ defineExpose({ retry, dismissLayer });
 .player-backdrop { position: fixed; top: var(--player-top, 0px); left: var(--player-left, 0px); width: var(--player-width, 100%); height: var(--player-height, 100dvh); z-index: 1400; display: grid; place-items: center; padding: 0; background: var(--liquid-canvas); opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; }
 .player-backdrop.active { opacity: 1; visibility: visible; }
 .player-backdrop:not(.active) { display: none; }
-.player-window { position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; border: 0; color: var(--text-primary); background: var(--liquid-canvas); }
+.player-window { --playback-left: max(16px, var(--safe-area-left)); --playback-right: max(16px, var(--safe-area-right)); container: playback / inline-size; position: relative; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; overflow: hidden; border: 0; color: var(--text-primary); background: var(--liquid-canvas); }
 .player-window:fullscreen { width: 100vw; height: 100dvh; max-width: none; margin: 0; background: #000; }
 .player-header { display: flex; flex-shrink: 0; min-height: 80px; align-items: center; justify-content: space-between; gap: 16px; padding: 15px 24px; border-bottom: 1px solid var(--divider); background: transparent; }
 .title-block, .header-actions { display: flex; align-items: center; gap: 12px; }
@@ -2234,8 +2234,8 @@ defineExpose({ retry, dismissLayer });
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes loading-wave { 0%, 100% { opacity: .45; transform: scaleY(.45); } 50% { opacity: 1; transform: scaleY(1); } }
 @media (max-width: 1000px) and (min-width: 821px) { .player-layout { grid-template-columns: minmax(0, 1fr) 255px; } .source-badge { display: none; } .player-toolbar .toolbar-chevron { display: none; } }
-@media (max-width: 820px) {
-  .player-backdrop { padding: 0; place-items: stretch; background: rgb(0 0 0 / .58); }
+@media (max-width: 820px) { .player-backdrop { padding: 0; place-items: stretch; background: rgb(0 0 0 / .58); } }
+@container playback (max-width: 820px) {
   .player-header { min-height: calc(72px + var(--safe-area-top)); padding: calc(10px + var(--safe-area-top)) calc(18px + var(--safe-area-right)) 10px calc(18px + var(--safe-area-left)); }
   .source-badge { display: none; }
   .title-copy h2 { font-size: 1.06rem; }
@@ -2274,7 +2274,7 @@ defineExpose({ retry, dismissLayer });
   .episode-latest { top: -5px; right: -4px;  color: var(--accent-ink); }
   .episode-copy { display: none; }
 }
-@media (max-width: 360px) { .episode-list { grid-template-columns: repeat(4, minmax(0, 1fr)); } .player-toolbar button { gap: 5px; padding: 8px; } .player-toolbar button > svg { width: 17px; height: 17px; } }
+@container playback (max-width: 360px) { .episode-list { grid-template-columns: repeat(4, minmax(0, 1fr)); } .player-toolbar button { gap: 5px; padding: 8px; } .player-toolbar button > svg { width: 17px; height: 17px; } }
 .player-backdrop.landscape-inline { height: var(--player-height, 100dvh); padding: 0; background: #000; }
 .landscape-inline .player-window { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; margin: 0; border: 0; border-radius: 0; background: #000; box-shadow: none; }
 .landscape-inline .player-header { display: none; }
@@ -2307,15 +2307,14 @@ defineExpose({ retry, dismissLayer });
   .episode-item { border-radius: 10px; }
   .episode-heading { padding: 24px 16px 16px; }
 }
-@media (max-width: 820px) {
-  .player-window { --playback-left: max(16px, var(--safe-area-left)); --playback-right: max(16px, var(--safe-area-right)); }
+@container playback (max-width: 820px) {
   .player-header { min-height: calc(56px + var(--safe-area-top)); gap: 8px; padding: calc(var(--mobile-header-top-space, 12px) + var(--safe-area-top)) var(--playback-right) 10px var(--playback-left); }
   .title-block { gap: 8px; }
   .title-copy p { font-size: .75rem; color: var(--text-secondary); }
   .player-back-button { margin-inline-start: -8px; }
-  .player-layout { display: block; scroll-padding-top: min(calc(100vw / var(--video-ratio)), calc(var(--player-height, 100dvh) * .55)); }
+  .player-layout { display: block; scroll-padding-top: min(calc(100cqw / var(--video-ratio)), calc(var(--player-content-height, 100dvh) * .55)); }
   .video-column { display: contents; }
-  .video-stage { position: sticky; z-index: 5; top: 0; border-radius: 0; width: 100%; aspect-ratio: var(--video-ratio, 16 / 9); min-height: 0; max-height: calc(var(--player-height, 100dvh) * .55); }
+  .video-stage { position: sticky; z-index: 5; top: 0; border-radius: 0; width: 100%; aspect-ratio: var(--video-ratio, 16 / 9); min-height: 0; max-height: calc(var(--player-content-height, 100dvh) * .55); }
   .playback-actions { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; padding: 10px var(--playback-right) 12px var(--playback-left); }
   .playback-actions:empty { display: none; }
   .playback-actions :deep(.danmaku-controls) { flex: 0 0 auto; }
@@ -2337,15 +2336,26 @@ defineExpose({ retry, dismissLayer });
   .episode-panel.sheet-open { inset: auto max(12px, var(--safe-area-right)) max(12px, var(--safe-area-bottom)) max(12px, var(--safe-area-left)); width: auto; height: 65%; border-radius: 24px; padding-bottom: 12px; }
   .episode-panel.sheet-open .episode-list { flex: 1; min-height: 0; overflow-y: auto; }
 }
+.landscape-inline .video-column { display: block; }
 .landscape-inline .video-stage { position: relative; max-height: none; min-height: 0; height: 100%; }
-.landscape-inline .playback-settings { display: flex; inset: 0 0 0 auto; width: min(360px, 78vw); max-height: 100%; border-radius: 0; }
+.landscape-inline .playback-settings { display: flex; inset: 0 0 0 auto; width: min(360px, 78%); max-height: 100%; border-radius: 0; }
 .landscape-inline .settings-panel-heading { padding: max(12px, var(--player-inset-top, 0px)) calc(16px + var(--player-inset-right, 0px)) 12px 16px; }
 .landscape-inline .settings-panel-body { padding: 16px calc(16px + var(--player-inset-right, 0px)) calc(16px + var(--player-inset-bottom, 0px)) 16px; }
-.landscape-inline .episode-panel.sheet-open { display: flex; inset: 0 0 0 auto; width: min(360px, 78vw); height: 100%; border-radius: 0; }
+.landscape-inline .episode-panel.sheet-open { display: flex; inset: 0 0 0 auto; width: min(360px, 78%); height: 100%; border-radius: 0; }
 .landscape-inline .episode-panel.sheet-open .episode-heading { padding-top: max(12px, var(--player-inset-top, 0px)); padding-right: calc(16px + var(--player-inset-right, 0px)); }
 .landscape-inline .episode-panel.sheet-open .episode-list { grid-template-columns: minmax(0, 1fr); gap: 6px; padding-right: calc(12px + var(--player-inset-right, 0px)); padding-bottom: calc(16px + var(--player-inset-bottom, 0px)); }
 .landscape-inline .episode-panel.sheet-open .episode-item { min-height: 58px; grid-template-columns: 40px minmax(0, 1fr); gap: 10px; padding: 9px; border-color: transparent; background: transparent; }
 .landscape-inline .episode-panel.sheet-open .episode-item.active { border-color: rgb(var(--accent-rgb) / .35); background: var(--glass-bg-active); }
 .landscape-inline .episode-panel.sheet-open .episode-number { width: 40px; height: 40px; min-height: 40px; border-radius: 8px; background: var(--glass-bg); }
 .landscape-inline .episode-panel.sheet-open .episode-copy { display: grid; }
+.rotated-player { overflow: hidden; }
+.rotated-player .player-window {
+  position: absolute; inset: 50% auto auto 50%;
+  width: var(--player-height); height: var(--player-width); max-width: none; margin: 0;
+  transform: translate(-50%, -50%) rotate(var(--player-rotation));
+  --safe-area-top: var(--player-inset-top);
+  --safe-area-right: var(--player-inset-right);
+  --safe-area-bottom: var(--player-inset-bottom);
+  --safe-area-left: var(--player-inset-left);
+}
 </style>

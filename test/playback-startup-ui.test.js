@@ -27,7 +27,15 @@ await build({
   define: { 'import.meta.env.BASE_URL': '"/"' }, logLevel: 'silent',
   plugins: [{ name: 'stub-unrelated-controls', setup(builder) {
     builder.onResolve({ filter: /\.vue$/ }, args => ({ path: args.path, namespace: 'controls' }));
-    builder.onLoad({ filter: /.*/, namespace: 'controls' }, () => ({ contents: 'export default { render: () => null };' }));
+    builder.onLoad({ filter: /.*/, namespace: 'controls' }, args => ({
+      contents: args.path.endsWith('/MobilePlaybackControls.vue')
+        ? `import { h } from 'vue'; export default {
+          props: ['expanded', 'rotation'], emits: ['fullscreen'],
+          render() { return h('button', { 'data-test': 'orientation-toggle', 'data-rotation': this.rotation,
+            onClick: () => this.$emit('fullscreen') }); }
+        };`
+        : 'export default { render: () => null };'
+    }));
   } }]
 });
 const Player = (await import(pathToFileURL(output))).default;
@@ -180,6 +188,11 @@ test('iPhone 4K 缓冲仍在增长时继续等，缓冲耗尽时静默续签，�
   });
   const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setImmediate(resolve)); };
   const prevMediaError = globalThis.MediaError;
+  const windowSize = Object.fromEntries(['innerWidth', 'innerHeight'].map(key => [key, Object.getOwnPropertyDescriptor(window, key)]));
+  Object.defineProperties(window, {
+    innerWidth: { configurable: true, value: 402 },
+    innerHeight: { configurable: true, value: 874 }
+  });
   globalThis.MediaError = { MEDIA_ERR_NETWORK: 2, MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
   const app = createApp({ render: () => h(Player, { isOpen: true, media }) });
   app.mount('#app');
@@ -197,6 +210,18 @@ test('iPhone 4K 缓冲仍在增长时继续等，缓冲耗尽时静默续签，�
     video.currentTime = 120;
     video.dispatchEvent(new window.Event('playing'));
     await flush();
+    const orientation = document.querySelector('[data-test="orientation-toggle"]');
+    const beforeRotate = video.getAttribute('src');
+    orientation.click();
+    await flush();
+    assert.ok(document.querySelector('.player-backdrop.landscape-inline.rotated-player'));
+    assert.equal(orientation.getAttribute('data-rotation'), '90');
+    orientation.click();
+    await flush();
+    assert.equal(document.querySelector('.player-backdrop.rotated-player'), null);
+    assert.equal(document.querySelector('video'), video);
+    assert.equal(video.getAttribute('src'), beforeRotate);
+    assert.equal(video.currentTime, 120);
     // 展开播放设置再点击 4K 画质按钮
     const settingsBtn = document.querySelector('button[aria-controls="playback-settings"]');
     assert.ok(settingsBtn, 'expected settings toggle');
@@ -270,6 +295,7 @@ test('iPhone 4K 缓冲仍在增长时继续等，缓冲耗尽时静默续签，�
     globalThis.MediaError = prevMediaError;
     localStorage.clear();
     app.unmount();
+    Object.defineProperties(window, windowSize);
     for (const [key, desc] of Object.entries(descriptors)) {
       if (desc) Object.defineProperty(proto, key, desc);
       else delete proto[key];
