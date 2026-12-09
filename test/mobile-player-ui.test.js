@@ -248,6 +248,7 @@ test('锁定方向时按钮切换播放器横竖屏，真实旋转时不重复�
   resize(402, 874);
   const rootStyle = document.documentElement.style;
   const screenOrientation = Object.getOwnPropertyDescriptor(window.screen, 'orientation');
+  const originalViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
   const orientation = Object.assign(new window.EventTarget(), { angle: 90 });
   Object.defineProperty(window.screen, 'orientation', { configurable: true, value: orientation });
   rootStyle.setProperty('--safe-area-top', '59px');
@@ -261,8 +262,20 @@ test('锁定方向时按钮切换播放器横竖屏，真实旋转时不重复�
     assert.equal(layout.immersiveStyle.value['--player-content-height'], '402px');
     assert.equal(layout.immersiveStyle.value['--player-inset-left'], '59px');
     assert.equal(layout.immersiveStyle.value['--player-inset-right'], '34px');
+    resize(402, 810); // Browser chrome changes while orientation is still locked.
+    assert.equal(layout.rotation.value, 90);
+    const visual = Object.assign(new window.EventTarget(), {width: 402, height: 350});
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: visual });
+    window.dispatchEvent(event('resize'));
+    assert.equal(layout.rotation.value, 90, 'a temporarily shortened visible area must not cancel the override');
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: undefined });
     resize(874, 402);
     assert.equal(layout.rotation.value, 0);
+    assert.equal(layout.immersive.value, true);
+    resize(402, 874); // After unlock, returning upright must exit without another tap.
+    assert.equal(layout.immersive.value, false);
+    assert.equal(layout.rotation.value, 0);
+    resize(874, 402);
     assert.equal(layout.immersive.value, true);
     layout.toggleWebFullscreen(); assert.equal(layout.immersive.value, false);
     assert.equal(layout.rotation.value, -90);
@@ -282,6 +295,8 @@ test('锁定方向时按钮切换播放器横竖屏，真实旋转时不重复�
     rootStyle.removeProperty('--safe-area-bottom');
     if (screenOrientation) Object.defineProperty(window.screen, 'orientation', screenOrientation);
     else delete window.screen.orientation;
+    if (originalViewport) Object.defineProperty(window, 'visualViewport', originalViewport);
+    else delete window.visualViewport;
   }
   const before = layout.immersiveStyle.value;
   resize(874, 402); assert.equal(layout.immersiveStyle.value, before);
