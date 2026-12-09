@@ -3,8 +3,7 @@ import { playerViewport } from '../services/playerViewport';
 
 /** Follow the viewport by default. An explicit toggle rotates only the player. */
 export function useMobileLandscape(mobile: boolean, isOpen: () => boolean, isFullscreen: () => boolean = () => false) {
-  const explicit = ref(false);
-  const dismissed = ref(false);
+  const manualLandscape = ref<boolean | null>(null);
   const width = ref(window.innerWidth);
   const height = ref(window.innerHeight);
   const top = ref(0);
@@ -12,12 +11,12 @@ export function useMobileLandscape(mobile: boolean, isOpen: () => boolean, isFul
   const portraitRotation = ref(-90);
   const insets = ref({ top: 0, right: 0, bottom: 0, left: 0 });
   const settling = new Set<ReturnType<typeof setTimeout>>();
-  const landscape = computed(() => mobile && width.value > height.value);
-  const immersive = computed(() => isOpen() && (isFullscreen() || explicit.value || (landscape.value && !dismissed.value)));
+  const viewportLandscape = ref(mobile && window.innerWidth > window.innerHeight);
+  const immersive = computed(() => isOpen() && (isFullscreen() || (manualLandscape.value ?? viewportLandscape.value)));
   const rotation = computed(() => {
     if (!mobile || !isOpen() || isFullscreen()) return 0;
-    if (explicit.value && !landscape.value) return 90;
-    if (dismissed.value && landscape.value) return portraitRotation.value;
+    if (manualLandscape.value === true && !viewportLandscape.value) return 90;
+    if (manualLandscape.value === false && viewportLandscape.value) return portraitRotation.value;
     return 0;
   });
   const immersiveStyle = computed(() => {
@@ -51,7 +50,10 @@ export function useMobileLandscape(mobile: boolean, isOpen: () => boolean, isFul
     // Undo that rotation when showing the in-app portrait layout.
     const legacyAngle = (window as Window & { orientation?: number }).orientation;
     portraitRotation.value = angle === 270 || (angle !== 90 && legacyAngle === 90) ? 90 : -90;
-    if (!landscape.value) dismissed.value = false;
+    // Size to the visible area, but follow the layout viewport for orientation.
+    // Once the system reaches the requested orientation it owns future turns.
+    viewportLandscape.value = mobile && window.innerWidth > window.innerHeight;
+    if (manualLandscape.value === viewportLandscape.value) manualLandscape.value = null;
   }
   function settle() {
     settling.forEach(clearTimeout); settling.clear(); sync();
@@ -61,10 +63,11 @@ export function useMobileLandscape(mobile: boolean, isOpen: () => boolean, isFul
     }
   }
   function toggleWebFullscreen() {
-    if (immersive.value) { explicit.value = false; dismissed.value = landscape.value; }
-    else { sync(); dismissed.value = false; explicit.value = true; }
+    sync();
+    const wantLandscape = !immersive.value;
+    manualLandscape.value = wantLandscape === viewportLandscape.value ? null : wantLandscape;
   }
-  function resetLandscape() { explicit.value = false; dismissed.value = false; }
+  function resetLandscape() { manualLandscape.value = null; }
   watch(isOpen, open => { if (!open) resetLandscape(); else settle(); });
   onMounted(() => {
     settle();
