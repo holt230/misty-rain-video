@@ -91,6 +91,11 @@ export interface QuarkPlaybackSession {
   preferences?: PlayerPreferences;
 }
 
+export interface InitialPlaybackRequest {
+  startedAt: number;
+  pending: Promise<QuarkPlaybackSession>;
+}
+
 export interface PreparedPlayback {
   episode: QuarkEpisode;
   sources: PlaybackSource[];
@@ -165,11 +170,17 @@ export class QuarkStreamService {
       const endpoint = candidate.url.split('?')[0]!;
       try {
         const response = await authFetch(endpoint + '/stereo', { method: 'POST', signal: probeSignal });
-        if (response.ok && (await response.json()).data?.available === true) return endpoint + '?audio=stereo';
+        if (response.ok) {
+          const data = (await response.json()).data;
+          if (data?.nativeStereo === true) return { nativeStereo: true };
+          if (data?.available === true) return { url: endpoint + '?audio=stereo' };
+        }
       } catch { /* Keep looking for an independently verified source. */ }
       return undefined;
     };
-    let url = await probe(source, AbortSignal.any([signal, AbortSignal.timeout(source.audioCompatibility ? 3000 : 2300)]));
+    const inspection = await probe(source, AbortSignal.any([signal, AbortSignal.timeout(source.audioCompatibility ? 3000 : 2300)]));
+    if (inspection?.nativeStereo) return source;
+    let url = inspection?.url;
     let confirmed = source;
     try {
       if (!url && compatibleEpisode && source.delivery === 'direct' && !source.audioCompatibility && !signal.aborted) {
@@ -178,7 +189,7 @@ export class QuarkStreamService {
         const candidate = playback.sources.find(item => item.audioCompatibility && item.resolution === source.resolution
           && item.mimeType === 'video/mp4' && !item.isHls && !item.colorCompatibilityRisk);
         if (candidate && !signal.aborted) {
-          url = await probe(candidate, signal);
+          url = (await probe(candidate, signal))?.url;
           if (url) confirmed = candidate;
         }
       }
@@ -227,9 +238,10 @@ export class QuarkStreamService {
     }
   }
 
-  static createPlaybackSession(input: { quarkFid?: string; shareUrl?: string; title?: string; passcode?: string }): Promise<QuarkPlaybackSession> {
+  static createPlaybackSession(input: { quarkFid?: string; shareUrl?: string; title?: string; passcode?: string }, signal?: AbortSignal): Promise<QuarkPlaybackSession> {
     return request<QuarkPlaybackSession>('/api/player/sessions', {
       method: 'POST',
+      signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(input)
     });

@@ -774,10 +774,12 @@ export const handleApiRequest = async (request, response, context) => {
     if (stereoMatch && request.method === 'POST') {
       const { source } = context.quarkGateway.getStreamSource(decodeURIComponent(stereoMatch[1]), decodeURIComponent(stereoMatch[2]), user);
       const upstreamUrl = source.upstreamUrl;
-      const plan = await context.quarkGateway.stereoPlan(source);
-      const available = Boolean(plan && source.upstreamUrl === upstreamUrl);
+      const inspection = await context.quarkGateway.inspectAudio(source);
+      const plan = inspection?.plan;
+      const unchanged = source.upstreamUrl === upstreamUrl;
+      const available = Boolean(plan && unchanged);
       if (available) source.stereoPlayback = { upstreamUrl, plan };
-      sendSuccess(response, { available });
+      sendSuccess(response, { available, nativeStereo: unchanged && inspection?.nativeStereo === true });
       return true;
     }
     const streamMatch = pathname.match(/^\/api\/player\/sessions\/([^/]+)\/streams\/([^/]+)$/);
@@ -819,8 +821,9 @@ export const handleApiRequest = async (request, response, context) => {
         if (stereo && upstream.ok) {
           const original = preparedStereo.plan;
           const current = preparedStereo.upstreamUrl === activeSource.upstreamUrl
-            ? original : await context.quarkGateway.stereoPlan(activeSource);
-          if (!current || current.offset !== original.offset || current.size !== original.size || current.revision !== original.revision) {
+            ? original : (await context.quarkGateway.inspectAudio(activeSource))?.plan;
+          if (!current || current.offsets.length !== original.offsets.length || current.offsets.some((offset, i) => offset !== original.offsets[i])
+            || current.size !== original.size || current.revision !== original.revision) {
             await upstream.body?.cancel();
             throw Object.assign(new Error('播放文件已变化，请重新连接'), { statusCode: 409, code: 'PLAY_SOURCE_CHANGED' });
           }

@@ -13,6 +13,7 @@ import type { MediaItem, PlaybackHistoryEntry, PlaybackHistoryUpdate } from '../
 import {
   QuarkServiceError,
   QuarkStreamService,
+  type InitialPlaybackRequest,
   type PlaybackAudioTrack,
   type PlaybackSource,
   type PreparedPlayback,
@@ -34,6 +35,7 @@ const props = defineProps<{
   isOpen: boolean;
   username?: string;
   media: MediaItem | null;
+  initialSession?: InitialPlaybackRequest;
   historyEntry?: PlaybackHistoryEntry | null;
   requestedEpisode?: number;
 }>();
@@ -126,6 +128,24 @@ let playbackWatchdog: number | null = null;
 let fullscreenNoticeRevealed = false;
 const manualPlayRequired = ref(false);
 const playbackHasStarted = ref(false);
+// Measure elapsed waits on this device only. Speculative MP4 reads overlap the
+// audio check, so "加载画面" counts only the remaining wait until playing.
+let startup: { opened: number; preparing: number; prepared?: number; checked?: number } | undefined;
+const slowStart = ref<{ total: string; detail: string }>();
+const finishStartup = () => {
+  const timing = startup;
+  startup = undefined;
+  const end = performance.now();
+  if (timing?.prepared === undefined || end - timing.opened < 3000) return;
+  const seconds = (ms: number) => (ms / 1000).toFixed(1) + ' 秒';
+  const stages = [
+    timing.preparing > timing.opened && '打开片库 ' + seconds(timing.preparing - timing.opened),
+    '获取地址 ' + seconds(timing.prepared - timing.preparing),
+    timing.checked !== undefined && '检查音轨 ' + seconds(timing.checked - timing.prepared),
+    '加载画面 ' + seconds(end - (timing.checked ?? timing.prepared))
+  ];
+  slowStart.value = { total: seconds(end - timing.opened), detail: stages.filter(Boolean).join(' · ') };
+};
 let subtitleRequest: AbortController | undefined;
 const detectedAudioTracks = ref<PlaybackAudioTrack[]>([]);
 const selectedAudioIndex = ref(-1);
@@ -438,6 +458,8 @@ const releaseSystemMediaSession = () => {
 };
 
 const stopVideo = (resetAudioOutput = false) => {
+  startup = undefined;
+  slowStart.value = undefined;
   cancelDirectRefresh();
   stereoProbe?.abort();
   activeWarmController?.abort();
@@ -661,6 +683,7 @@ const attemptPlayback = async (attachSequence = sourceAttachSequence, userInitia
     await video.play();
   } catch (error) {
     if (attemptSequence !== playAttemptSequence || attachSequence !== sourceAttachSequence) return;
+    startup = undefined;
     playbackStarting.value = false;
     manualPlayRequired.value = true;
     const blockedByBrowser = error instanceof DOMException && error.name === 'NotAllowedError';
@@ -716,6 +739,7 @@ const attachSource = async (
 ) => {
   cancelDirectRefresh();
   const attachSequence = ++sourceAttachSequence;
+  if (!applyIntroSkip) startup = undefined;
   stereoProbe?.abort();
   let preloadedVideo: HTMLVideoElement | null = null;
   if (checkStereo && originalAudioEpisode !== currentEpisode.value?.fid && !source.singleStereo && !source.isHls && source.mimeType === 'video/mp4'
@@ -741,6 +765,7 @@ const attachSource = async (
     try { source = await stereo; }
     finally { if (speculativeSourceSequence === attachSequence) speculativeSourceSequence = undefined; }
     if (attachSequence !== sourceAttachSequence || !props.isOpen) return;
+    if (startup) startup.checked = performance.now();
     if (source.url !== original.url || preloadedVideo?.error) preloadedVideo = null;
   }
   stereoStream.value = source.singleStereo ? source : null;
@@ -850,6 +875,13 @@ const attachSource = async (
 
   observeNativeAudioTracks(video, source, reusePreload);
   if (!reusePreload) video.src = source.url;
+  // Safari can defer native HLS loading until play(). Only wait for duration
+  // when we actually need to seek, e.g. for resume or skipping the intro.
+  if (isIOSPlaybackDevice && source.delivery === 'direct' && source.isHls && shouldPlay
+    && resumeAt === 0 && !(applyIntroSkip && playbackAutomation.value.skipIntroOutro)) {
+    void attemptPlayback(attachSequence);
+    return;
+  }
   seekAndMaybePlay(resumeAt, shouldPlay, attachSequence, applyIntroSkip);
 };
 
@@ -1036,6 +1068,7 @@ const handleEnded = () => {
 const handlePlaying = () => {
   const video = videoRef.value;
   if (phase.value !== 'ready') { video?.pause(); return; }
+  finishStartup();
   if (episodeCompletionHandled && video && video.currentTime < 1) {
     episodeCompletionHandled = false;
     introSkipped = false;
@@ -1054,6 +1087,7 @@ const handleVisibilityChange = () => {
   if (!props.isOpen) return;
   const video = videoRef.value;
   if (document.visibilityState === 'hidden') {
+    startup = undefined;
     cancelDirectRefresh();
     if (video && !video.paused) {
       backgroundResumeAt = Number.isFinite(video.currentTime) ? video.currentTime : 0;
@@ -1323,7 +1357,7 @@ const startPlaybackFromPrompt = () => {
   void attemptPlayback(sourceAttachSequence, true);
 };
 
-const prepareEpisode = async (index: number, resumeAt = 0) => {
+const prepareEpisode = async (index: number, resumeAt = 0, openedAt?: number) => {
   const activeSession = session.value;
   const episode = activeSession?.episodes[index];
   if (!activeSession || !episode) return;
@@ -1347,6 +1381,8 @@ const prepareEpisode = async (index: number, resumeAt = 0) => {
   compatibleAudioError.value = '';
   errorMessage.value = '';
   stopVideo();
+  const preparing = performance.now();
+  startup = { opened: openedAt ?? preparing, preparing };
   announce(`正在准备${episode.episodeTitle}`);
 
   try {
@@ -1358,6 +1394,7 @@ const prepareEpisode = async (index: number, resumeAt = 0) => {
     activeWarmController = warm?.controller;
     const result = warm ? await warm.prepared.catch(load) : await load();
     if (sequence !== requestSequence || !props.isOpen) return;
+    if (startup) startup.prepared = performance.now();
     playback.value = result;
     const initialSource = chooseInitialSource(result.sources);
     if (!initialSource) throw new Error('当前剧集没有可播放画质');
@@ -1420,7 +1457,7 @@ const toggleAutoNext = () => {
   announce(playbackAutomation.value.autoNext ? '已开启连续播放' : '已关闭连续播放');
 };
 
-const loadSession = async () => {
+const loadSession = async (initial?: InitialPlaybackRequest) => {
   const media = props.media;
   if (!props.isOpen || !media) return;
   const sequence = ++requestSequence;
@@ -1444,18 +1481,19 @@ const loadSession = async () => {
   }
 
   try {
-    const result = await QuarkStreamService.createPlaybackSession({
+    const openedAt = initial?.startedAt ?? performance.now();
+    const result = await (initial?.pending ?? QuarkStreamService.createPlaybackSession({
       quarkFid: media.quarkFid,
       shareUrl,
       title: media.title,
       passcode: media.quarkPasscode
-    });
+    }));
     if (sequence !== requestSequence || !props.isOpen) return;
     if (result.preferences) playbackAutomation.value = result.preferences;
     session.value = result;
     announce(`已读取 ${result.episodes.length} 个视频文件`);
     const selected = libraryPlaybackSelection(result.episodes, props.historyEntry, props.requestedEpisode, orderedEpisodeEntries.value[0]?.index || 0);
-    await prepareEpisode(selected.index, selected.position);
+    await prepareEpisode(selected.index, selected.position, openedAt);
   } catch (error) {
     if (sequence === requestSequence) handleServiceError(error);
   }
@@ -1628,9 +1666,9 @@ useDialog(dialogRef, () => props.isOpen, () => {
 });
 
 watch(
-  [() => props.isOpen, () => props.media?.id, () => props.requestedEpisode],
+  [() => props.isOpen, () => props.media?.id, () => props.requestedEpisode, () => props.initialSession],
   ([isOpen]) => {
-    if (isOpen) loadSession();
+    if (isOpen) loadSession(props.initialSession);
     else {
       phase.value = 'idle';
       requestSequence += 1;
@@ -1672,6 +1710,7 @@ watch([playback, playbackHasStarted, settingsExpanded, () => props.isOpen], ([pr
 });
 
 onBeforeUnmount(() => {
+  requestSequence += 1;
   cancelNextPlayback();
   subtitleRequest?.abort();
   if (playbackWatchdog !== null) window.clearInterval(playbackWatchdog);
@@ -1913,6 +1952,10 @@ defineExpose({ retry, dismissLayer });
               </div>
               <p v-if="selectedSource?.delivery === 'proxy'" class="delivery-hint">当前画质经服务器加载，带宽较低时可降低画质。若有“原画直连”，可尝试切换；部分设备不支持原画格式。</p>
               <p v-else-if="selectedSource?.resolution === 'original'" class="delivery-hint">原画直接从网盘加载，播放效果取决于设备对原始视频与音频格式的支持。</p>
+              <details v-if="slowStart" class="delivery-hint startup-timing">
+                <summary>本次起播用时 {{ slowStart.total }}</summary>
+                <p>{{ slowStart.detail }}</p>
+              </details>
               <div v-if="selectedSource?.colorCompatibilityRisk" class="compatibility-actions">
                 <p>这份视频转码后可能偏绿或偏紫。遇到偏色时，可换一个版本。</p>
                 <button type="button" class="text-action" @click="emit('re-search', media)">查找其他版本</button>
@@ -2105,6 +2148,7 @@ defineExpose({ retry, dismissLayer });
 .skip-durations .preferences-error { color: var(--danger); }
 
 .delivery-hint { margin-top: 9px; color: var(--text-tertiary); font-size: .73rem; line-height: 1.6; }
+.startup-timing summary { cursor: pointer; padding: 5px 0; }
 .compatibility-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 8px; color: var(--text-secondary); font-size: .76rem; line-height: 1.6; }
 .compatibility-actions .text-action { padding-inline: 10px; color: var(--liquid-accent); background: transparent; }
 .player-backdrop { position: fixed; top: var(--player-top, 0px); left: var(--player-left, 0px); width: var(--player-width, 100%); height: var(--player-height, 100dvh); z-index: 1400; display: grid; place-items: center; padding: 0; background: var(--liquid-canvas); opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; }
