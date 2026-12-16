@@ -1,7 +1,7 @@
 import { archiveFormat, supportedArchive, archiveError, requireArchiveCapacity, selectArchiveEpisode } from './archivePolicy.js';
 import dns from 'node:dns';
 import { createOpaqueId } from './http.js';
-import { inspectMp4Stereo } from './mp4Stereo.js';
+import { inspectMp4Audio } from './mp4Stereo.js';
 import { firstLabeledColor, sourceColorRank } from './sourceColor.js';
 import { resolveShareSelection, entriesInSelection } from './shareSelection.js';
 import { assertVerifiedImport, assertFileSelection, shareFileTag, sidecarEvidenceTags } from './verifiedImport.js';
@@ -642,10 +642,14 @@ export class QuarkGateway {
       if (!root?.fid || seenRoots.has(root.fid)) continue;
       seenRoots.add(root.fid);
       const rootChildren = await this.#listDriveFolder(root.fid, cookie);
-      for (const [category, folderName] of Object.entries(QUARK_LIBRARY_FOLDERS)) {
+      // Cold playback revalidates membership here. Read the four independent
+      // categories together, preserving order and only caching complete results.
+      const categories = await Promise.all(Object.entries(QUARK_LIBRARY_FOLDERS).map(async ([category, folderName]) => {
         const categoryFolder = rootChildren.find(item => (item.file_type === 0 || item.dir) && item.file_name === folderName);
-        if (!categoryFolder) continue;
-        const mediaFolders = await this.#listDriveFolder(categoryFolder.fid, cookie);
+        const mediaFolders = categoryFolder ? await this.#listDriveFolder(categoryFolder.fid, cookie) : [];
+        return { category, folderName, mediaFolders };
+      }));
+      for (const { category, folderName, mediaFolders } of categories) {
         for (const folder of mediaFolders) {
           if (folder.file_type !== 0 && !folder.dir) continue;
           if (String(folder.file_name || '').startsWith(RESERVED_LIBRARY_FOLDER_PREFIX)) continue;
@@ -1589,14 +1593,14 @@ export class QuarkGateway {
     return source;
   }
 
-  async stereoPlan(source) {
+  async inspectAudio(source) {
     if (source.isHls || source.mimeType !== 'video/mp4') return null;
     const key = JSON.stringify([source.savedFid, source.resolution, source.requestProfile, source.upstreamUrl]);
     let cached = this.stereoProbes.get(key);
     if (!cached || cached.expires <= Date.now()) {
       const url = source.upstreamUrl, profile = source.requestProfile, cookie = source.requestCookie;
       const deadline = AbortSignal.timeout(source.audioCompatibility ? 2700 : 1800);
-      const pending = inspectMp4Stereo((range, signal) => this.fetchMedia(url, range, profile, cookie, { signal }), deadline);
+      const pending = inspectMp4Audio((range, signal) => this.fetchMedia(url, range, profile, cookie, { signal }), deadline);
       cached = { pending, expires: Date.now() + 60_000 };
       this.stereoProbes.set(key, cached);
       if (this.stereoProbes.size > 256) this.stereoProbes.delete(this.stereoProbes.keys().next().value);

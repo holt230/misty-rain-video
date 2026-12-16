@@ -87,6 +87,38 @@ test('片库字幕目录与播放地址同时读取，返回直连和对应字�
   assert.equal(result.subtitles[0].origin, 'sidecar');
 });
 
+test('首次播放并行核对四个片库分类，完整确认归属后才读取剧集', async t => {
+  const gateway = makeGateway();
+  const user = { username: 'viewer', folder: 'viewer', role: 'user' };
+  const dir = (fid, file_name) => ({ fid, file_name, file_type: 0 });
+  const folders = {
+    '0': [dir('root', '烟雨视频')],
+    root: [dir('personal', 'viewer')],
+    personal: [dir('tv', '电视剧'), dir('movie', '电影'), dir('variety', '综艺'), dir('anime', '动漫')],
+    series: [{ fid: 'episode', file_name: '第01集.mp4', file_type: 1, size: 500000000 }]
+  };
+  const reads = [];
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  t.mock.method(globalThis, 'fetch', async url => {
+    const fid = new URL(url).searchParams.get('pdir_fid');
+    reads.push(fid);
+    if (fid === 'tv') await pending;
+    const list = folders[fid] ?? (fid === 'anime' ? [dir('series', '测试')] : []);
+    return Response.json({ code: 0, data: { list } });
+  });
+  const opening = gateway.createPlaybackSession({ quarkFid: 'series' }, user);
+  await new Promise(resolve => setImmediate(resolve));
+  const concurrent = [...reads];
+  release();
+  const session = await opening;
+  assert.deepEqual(concurrent, ['0', 'root', 'personal', 'tv', 'movie', 'variety', 'anime']);
+  assert.equal(reads.at(-1), 'series');
+  assert.equal(session.episodes[0].fid, 'episode');
+  await assert.rejects(gateway.createPlaybackSession({ quarkFid: 'private' }, user), { code: 'MEDIA_FOLDER_FORBIDDEN' });
+  assert.ok(!reads.includes('private'));
+});
+
 test('TV MP4 优先直连，公开数据不包含上游地址或网盘凭证', async () => {
   const gateway = makeGateway();
   const result = await gateway.prepareEpisode('session', 'episode');

@@ -117,6 +117,30 @@ test('a highlight uses an existing slot, pauses with playback, and can be turned
     assert.equal(view.calls.length, networkRequests);
   } finally { view.app.unmount(); }
 });
+test('平台表情在普通和特效弹幕中均可见，保留未知代号和原生表情，不增加密度', async () => {
+  const view = mount(url => url.includes('/match') ? defaultResponse(url) : { ...defaultResponse(url), comments: [
+    { time: 1, text: '排在前面的文字', color: '#ffffff', mode: 'rtl' },
+    { time: 1.1, text: '[斜眼][斜眼]👍🏻[新梗]<i>', color: '#ffffff', mode: 'rtl' },
+    { time: 3, text: '[狗头][撒花N][甜~]', color: '#ffffff', mode: 'top' }
+  ] });
+  try {
+    const overlay = document.querySelector('.danmaku-overlay');
+    Object.defineProperties(overlay, { offsetWidth: { value: 402 }, offsetHeight: { value: 100 } });
+    button('弹幕关').click(); await flush(); await flush();
+    Object.defineProperty(view.video, 'paused', { configurable: true, value: false });
+    Object.defineProperty(view.video, 'readyState', { configurable: true, value: 4 });
+    view.video.currentTime = 1.3;
+    view.video.dispatchEvent(new dom.window.Event('playing')); await flush();
+    assert.equal(overlay.textContent, '😏😏👍🏻[新梗]<i>');
+    assert.equal(overlay.querySelector('i'), null);
+    view.video.currentTime = 3.2;
+    view.video.dispatchEvent(new dom.window.Event('playing')); await flush();
+    assert.equal(overlay.querySelector('.danmaku-highlight').textContent, '🐶🎉🥰');
+    document.querySelector('button[aria-label="弹幕设置"]').click(); await nextTick();
+    document.querySelector('input[aria-label="特效弹幕"]').click(); await flush();
+    assert.match(overlay.textContent, /🐶🎉🥰/);
+  } finally { view.app.unmount(); }
+});
 test('turning off cancels requests and ignores a late match response', async () => {
   let finish;
   const view = mount(() => new Promise(resolve => { finish = resolve; }));

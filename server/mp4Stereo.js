@@ -67,7 +67,7 @@ function aacChannels(bytes) {
   return (bits >> 3) & 15;
 }
 
-export async function inspectMp4Stereo(fetchRange, signal) {
+export async function inspectMp4Audio(fetchRange, signal) {
   const blocks = [];
   let size = 0, revision = '';
   async function read(pos, length) {
@@ -143,9 +143,14 @@ export async function inspectMp4Stereo(fetchRange, signal) {
     }
     // The provider can include disabled alternates; only the active pair can establish a duplicate.
     const active = tracks.filter(track => track.enabled);
-    if (active.length !== 2) return null;
-    const [first, second] = active;
-    if (!first.group || !second.group || first.group === second.group || first.language !== second.language) return null;
+    // Only a single verified AAC-LC stereo track can bypass the compatibility
+    // lookup. Unknown layouts and disabled alternates are not proof.
+    const single = tracks.length === 1 && active.length === 1;
+    if (!single) {
+      if (active.length !== 2) return null;
+      const [first, second] = active;
+      if (!first.group || !second.group || first.group === second.group || first.language !== second.language) return null;
+    }
     for (const track of active) {
       const minf = await contents(one(track.media, 'minf'));
       const samples = one(await contents(one(minf, 'stbl')), 'stsd');
@@ -158,10 +163,11 @@ export async function inspectMp4Stereo(fetchRange, signal) {
       const esds = one(extension, 'esds');
       track.channels = aacChannels(await field(esds, 0, esds.end - esds.data));
     }
+    if (single) return active[0].channels === 2 ? { nativeStereo: true } : null;
     const surround = active.find(t => t.channels === 6);
     const stereo = active.find(t => t.channels === 2);
     if (!surround || !stereo) return null;
-    return { offsets: tracks.filter(track => track !== stereo).map(track => track.offset), size, revision };
+    return { plan: { offsets: tracks.filter(track => track !== stereo).map(track => track.offset), size, revision } };
   } catch {
     return null;
   }

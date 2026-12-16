@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { archiveImportMessage, continueArchiveBatch, importArchiveResource, listArchiveBatches, previewArchiveBatch, startArchiveBatch, stopArchiveBatch,
   type ArchiveBatchJob, type ArchiveBatchPreview } from './services/archiveImport';
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { Plus, RefreshCw } from '@lucide/vue';
 import LoginScreen from './components/auth/LoginScreen.vue';
 import AccountPage from './components/auth/AccountPage.vue';
@@ -12,7 +12,7 @@ import CatalogDetail from './components/catalog/CatalogDetail.vue';
 import { useCatalog } from './composables/useCatalog';
 import { findCatalogMedia, findUnversionedCatalogMedia } from './services/catalogMatching';
 import { prepareCatalogPlayback } from './services/catalogPlayback';
-import { QuarkStreamService } from './services/quarkStreamService';
+import { QuarkStreamService, type InitialPlaybackRequest } from './services/quarkStreamService';
 import type { CatalogItem } from './types/catalog';
 import DesktopSidebar from './components/layout/DesktopSidebar.vue';
 import MobileTabBar, { type MobileTab as MobileDockTab } from './components/layout/MobileTabBar.vue';
@@ -152,6 +152,20 @@ const {
 );
 const pageScroll = new Map<MobileDockTab, number>();
 const embedPlayingMedia = ref<MediaItem | null>(null);
+// Start the read-only library request alongside the lazy player download.
+// Never resolve a share or fetch video before the player selects an episode.
+const initialSession = shallowRef<InitialPlaybackRequest>();
+watch([isEmbedPlayerOpen, () => embedPlayingMedia.value?.quarkFid, () => user.value?.username], ([open, fid, username], _, onCleanup) => {
+  initialSession.value = undefined;
+  if (!open || !fid || !username) return;
+  const controller = new AbortController();
+  onCleanup(() => controller.abort());
+  const startedAt = performance.now();
+  const pending = QuarkStreamService.createPlaybackSession({ quarkFid: fid, title: embedPlayingMedia.value?.title }, controller.signal);
+  // The request can fail before the component mounts or after closing.
+  void pending.catch(() => {});
+  initialSession.value = { startedAt, pending };
+});
 const requestedLibraryEpisode = ref<number>();
 const accountPageRef = ref<InstanceType<typeof AccountPage> | null>(null);
 const deletingMedia = ref<MediaItem | null>(null);
@@ -803,7 +817,7 @@ const showSavedLibrary = () => {
       <MobileTabBar :active-tab="mobileTab" :disabled="isSavingTransfer" @navigate="navigateFromDock" />
     </div>
     <CatalogDetail v-if="catalogDetail && !isEmbedPlayerOpen && !isTransferOpen" :item="catalogDetail" @resolved="resolveCatalogItem" :in-library="!!detailCopy" :play-label="playLabel(detailCopy?.quarkFid)" :owned-episodes="detailPlayable?.localEpisodeNumbers" @episode="detailPlayable && playSearchLibraryMedia(detailPlayable, $event)" :unversioned-library="!!unversionedCatalogMedia" @close="closeCatalogDetail" @play="startCatalogPlayback()" @sources="startCatalogPlayback(false)" />
-    <QuarkEmbedPlayerModal ref="playerPageRef" v-if="isEmbedPlayerOpen" :is-open="isEmbedPlayerOpen" :media="embedPlayingMedia" :username="user.username" :history-entry="selectedHistoryEntry" :requested-episode="requestedLibraryEpisode" @close="closeEmbedPlayer" @re-search="handleReSearch" @open-auth-settings="openPlaybackAuth" @history-updated="receivePlaybackHistory" />
+    <QuarkEmbedPlayerModal ref="playerPageRef" v-if="isEmbedPlayerOpen" :is-open="isEmbedPlayerOpen" :media="embedPlayingMedia" :initial-session="initialSession" :username="user.username" :history-entry="selectedHistoryEntry" :requested-episode="requestedLibraryEpisode" @close="closeEmbedPlayer" @re-search="handleReSearch" @open-auth-settings="openPlaybackAuth" @history-updated="receivePlaybackHistory" />
     <Teleport defer to="#discovery-results" :disabled="!inlineFind">
 <QuarkTransferModal :inline="inlineFind" :saved-play-label="playLabel(transferSavedMedia?.quarkFid)" ref="transferPageRef" v-if="isTransferOpen" :is-open="isTransferOpen" :is-analyzing="isAnalyzing || !!automaticStatus" :automatic-status="automaticStatus" @cancel-automatic="cancelAutomatic" :play-after-save="playAfterTransfer" :media="selectedMedia" :current-category="currentCategory" :quark-resources="quarkResources" :search-error="searchError" :search-notice="automaticNotice || searchNotice" :search-review="searchReview" :search-pending="searchPending" :search-keyword="searchKeyword" :search-category="searchCategory" :is-saving="isSavingTransfer" :saving-resource-id="savingResourceId" :saving-message="archiveImportMessage" :save-error="saveError" :failed-resource-id="failedResourceId" @open-auth-settings="openPlaybackAuth" @close="closeTransferPanel" @retry-search="retryTransferSearch" @search="searchTransferResources" :official-progress="officialProgress" :official-checked-at="officialCheckedAt" :official-notice="officialNotice" :search-phase="searchPhase" :verification-progress="verificationProgress" :search-needs-auth="searchNeedsAuth" :saved-media="transferSavedMedia" :saved-summary="transferSavedSummary" :saved-batch="transferBatch" :batch-preview="archiveBatchPreview" :resuming-batch="!!resumingArchiveBatch" :batch-resume-error="batchResumeError" @stop-batch="stopBatch" @resume-batch="resumeArchiveBatch" @play-saved="playSavedTransfer" @view-library="showSavedLibrary" @save-to-cards="handleSaveCard" />
     </Teleport>

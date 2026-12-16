@@ -137,6 +137,56 @@ test('iPhone pre-reads the selected direct stream without playing unverified aud
   }
 });
 
+test('iPhone 原生 HLS 复用打开播放器时的目录请求，首播立即启动，续播和跳片头先定位', async t => {
+  const proto = HTMLMediaElement.prototype;
+  const episode = { fid: 'e1', episodeNumber: 1, episodeTitle: '第 1 集', fileName: 'E1.mp4', duration: 1500 };
+  const media = { id: 'series', quarkFid: 'folder', title: '测试剧', category: 'anime' };
+  const source = { id: 's', resolution: 'super', delivery: 'direct', isHls: true, url: '/api/player/sessions/pre/streams/s' };
+  const requests = [], starts = [];
+  let now = 1000;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.method(proto, 'canPlayType', () => 'maybe');
+  t.mock.method(proto, 'load', () => {});
+  t.mock.method(proto, 'pause', () => {});
+  t.mock.method(proto, 'play', async function() { starts.push(this.currentTime); });
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url);
+    return Response.json({ code: 0, data: { episode, sources: [source], audioTracks: [], subtitles: [] } });
+  });
+  for (const [position, skipIntroOutro, expected] of [[0, false, 0], [95, false, 95], [0, true, 35]]) {
+    localStorage.clear();
+    requests.length = starts.length = 0;
+    const initialSession = { startedAt: now, pending: Promise.resolve({ sessionId: 'pre', episodes: [episode],
+      preferences: { skipIntroOutro, introSeconds: 35, outroSeconds: 30, autoNext: false } }) };
+    now += 500;
+    const historyEntry = { episodeFid: 'e1', completed: false, position };
+    const app = createApp({ render: () => h(Player, { isOpen: true, media, initialSession, historyEntry }) });
+    app.mount('#app');
+    try {
+      const video = document.querySelector('video');
+      Object.defineProperty(video, 'audioTracks', { value: Object.assign(new window.EventTarget(), { length: 0 }) });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(requests, ['/api/player/sessions/pre/episodes/e1/prepare']);
+      assert.equal(video.getAttribute('src'), source.url, video.parentElement.textContent);
+      assert.deepEqual(starts, expected ? [] : [0]);
+      Object.defineProperties(video, { readyState: { value: 1 }, duration: { value: 1500 } });
+      video.dispatchEvent(new window.Event('loadedmetadata'));
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(starts, [expected]);
+      now += expected ? 500 : 3500;
+      video.dispatchEvent(new window.Event('playing'));
+      document.querySelector('button[aria-controls="playback-settings"]').click();
+      await new Promise(resolve => setImmediate(resolve));
+      const timing = document.querySelector('.startup-timing');
+      if (expected) assert.equal(timing, null);
+      else assert.match(timing.textContent, /本次起播用时 4.0 秒.*打开片库 0.5 秒.*加载画面 3.5 秒/);
+    } finally {
+      app.unmount();
+      localStorage.clear();
+    }
+  }
+});
+
 test('iPhone 4K 缓冲仍在增长时继续等，缓冲耗尽时静默续签，再次失败才走同画质中转', async t => {
   const episodes = [{ fid: 'e1', episodeNumber: 1, episodeTitle: '第 1 集', fileName: 'E1.mp4', duration: 2400 }];
   const media = { id: 'series', quarkFid: 'folder', title: '测试剧', category: 'tv' };

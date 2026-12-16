@@ -101,12 +101,12 @@ test('iPhone 直连未通过检查时只切换到同画质且已确认的兼容�
   const source = { id: 'direct', resolution: 'super', delivery: 'direct', mimeType: 'video/mp4', url: streaming + 'direct' };
   const fallback = { sessionId: 'session', episodeFid: 'e2', nativeHls: true };
   const calls = [];
-  let directAvailable = false, compatibleAvailable = true, resolution = 'super';
+  let directAvailable = false, nativeStereo = false, compatibleAvailable = true, resolution = 'super';
   const ok = data => Response.json({ code: 0, data });
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     calls.push(url);
     assert.equal(options.method, 'POST');
-    if (url === source.url + '/stereo') return ok({ available: directAvailable });
+    if (url === source.url + '/stereo') return ok({ available: directAvailable, nativeStereo });
     if (url === streaming + 'web/stereo') return ok({ available: compatibleAvailable });
     assert.equal(url, '/misty-rain/api/player/sessions/session/episodes/e2/compatible-audio');
     return ok({ sources: [{ ...source, id: 'web', resolution, delivery: 'proxy', audioCompatibility: true,
@@ -128,6 +128,11 @@ test('iPhone 直连未通过检查时只切换到同画质且已确认的兼容�
   calls.length = 0;
   assert.equal(await pick(undefined), source);
   assert.deepEqual(calls, [source.url + '/stereo']);
+  nativeStereo = true;
+  calls.length = 0;
+  assert.equal(await pick(fallback), source);
+  assert.deepEqual(calls, [source.url + '/stereo']);
+  nativeStereo = false;
   directAvailable = true;
   calls.length = 0;
   assert.equal((await pick(fallback)).url, source.url + '?audio=stereo');

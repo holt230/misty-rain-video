@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
-import { inspectMp4Stereo, stereoResponse } from '../server/mp4Stereo.js';
+import { inspectMp4Audio, stereoResponse } from '../server/mp4Stereo.js';
 import { handleApiRequest } from '../server/api.js';
 import { QuarkGateway } from '../server/quarkGateway.js';
 
@@ -48,7 +48,16 @@ function rangeResponse(bytes, range, { revision = '"sample"', method = 'GET' } =
   return new Response(body, { status: range ? 206 : 200, headers });
 }
 
-const inspect = bytes => inspectMp4Stereo(r => rangeResponse(bytes, r), AbortSignal.timeout(1000));
+const inspectAudio = bytes => inspectMp4Audio(r => rangeResponse(bytes, r), AbortSignal.timeout(1000));
+const inspect = async bytes => (await inspectAudio(bytes))?.plan ?? null;
+
+test('only one enabled, verified stereo track can skip the compatibility lookup', async () => {
+  assert.deepEqual(await inspectAudio(movie(audio(2))), { nativeStereo: true });
+  for (const sample of [movie(audio(6)), movie(audio(2, { enabled: false })), movie(audio(2), audio(6, { enabled: false })),
+    movie(audio(6), audio(2)), movie(audio(2), audio(2)), movie(audio(2)).subarray(0, 120)]) {
+    assert.notEqual((await inspectAudio(sample))?.nativeStereo, true);
+  }
+});
 
 test('only same-language AAC stereo + surround tracks that are both on in different groups qualify', async () => {
   const surround = audio(6), stereo = audio(2);
@@ -60,7 +69,7 @@ test('only same-language AAC stereo + surround tracks that are both on in differ
     Buffer.concat([bytes, box('moof')]), bytes.subarray(0, 48)]) {
     assert.equal(await inspect(sample), null);
   }
-  assert.equal(await inspectMp4Stereo(() => new Response(bytes), AbortSignal.timeout(100)), null);
+  assert.equal(await inspectMp4Audio(() => new Response(bytes), AbortSignal.timeout(100)), null);
 });
 
 test('a surround/stereo pair with disabled alternates keeps only the active stereo, without changing range offsets', async () => {
@@ -135,5 +144,8 @@ test('normal playback stays direct, only a confirmed session can serve the isola
   assert.equal(await inspect(Buffer.from(await out.arrayBuffer())), null);
   assert.equal((await stream('double')).status, 302);
   assert.equal(await probe('single'), false);
+  assert.deepEqual((await (await stream('single', '/stereo', { method: 'POST' })).json()).data,
+    { available: false, nativeStereo: true });
+  assert.equal((await stream('single', '?audio=stereo')).status, 409);
   assert.equal((await stream('single')).status, 302);
 });
