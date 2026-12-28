@@ -95,9 +95,28 @@ test('发行论坛可识别没有分类标签的同名剧场版，排除连载�
  const title='斗破苍穹剧场版 双帝之战';
  const row=name=>forum(name,'https://pan.quark.cn/s/current');
  const post=row('斗破苍穹剧场版 双帝之战\u200b(2026) 4K 夸克网盘下载');
- assert.equal(parseForumResources(post,title,'movie')[0].work_title,title);
- assert.deepEqual(parseForumResources(post,'斗破苍穹','all'),[]);
- assert.deepEqual(parseForumResources(row(`${title}(2026) 4K 花絮`),title,'movie'),[]);
+  assert.equal(parseForumResources(post,title,'movie')[0].work_title,title);
+  assert.deepEqual(parseForumResources(post,'斗破苍穹','all'),[]);
+  assert.deepEqual(parseForumResources(row(`${title}(2026) 4K 花絮`),title,'movie'),[]);
+});
+test('公开论坛新格式通过 Flarum 标签与方括号识别电视剧/电影/综艺分类',()=>{
+  const tagged = {
+    data: [{ type: 'discussions', id: '189', attributes: { title: '美顺与长生 (2026) 4K 高码率 SDR 夸克网盘资源', createdAt: '2026-12-28T10:44:40Z' },
+      relationships: { firstPost: { data: { id: '195' } }, tags: { data: [{ type: 'tags', id: '1' }] } } }],
+    included: [
+      { type: 'tags', id: '1', attributes: { name: '电视剧资源', slug: '1-dianshijuziyuan' } },
+      { type: 'posts', id: '195', attributes: { contentHtml: '<p><a href="https://pan.quark.cn/s/1a9a603d5ee4">链接</a></p>' } }
+    ]
+  };
+  const tv = parseForumResources(tagged, '美顺与长生', 'tv');
+  assert.equal(tv.length, 1);
+  assert.equal(tv[0].work_title, '美顺与长生');
+  assert.equal(tv[0].category, 'tv');
+  assert.equal(tv[0].year, '2026');
+  assert.equal(parseForumResources(tagged, '美顺与长生', 'movie').length, 0);
+  const bracketed = parseForumResources(forum('[美剧] 镀金时代 第四季 (2026) 4K DV&HDR 夸克网盘下载', 'https://pan.quark.cn/s/gilded'), '镀金时代 第四季', 'tv');
+  assert.equal(bracketed.length, 1);
+  assert.equal(bracketed[0].category, 'tv');
 });
 test('restored forum source accepts exact anime publication and real share domain, rejects stage films, novels and impostor URLs',()=>{
  const rows=parseForumResources(forum('【动漫】仙逆 (2023) 4K 夸克网盘下载','https://pan.quark.cn/s/current'),'仙逆','anime');

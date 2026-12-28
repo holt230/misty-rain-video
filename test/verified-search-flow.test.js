@@ -499,3 +499,48 @@ test('合订包仅提交核对到的最新单集档案', async () => {
  assert.deepEqual((await check(entries,{officialLatest:289})).resources[0].archivePreparation.availableEpisodes,[288]);
  for(const bad of [await check(entries.slice(1)),await check(entries.slice(0,2)),await check([pack('001-100.zip',1,[root,'剧场版']),...entries.slice(1)]), await check(entries,{officialYear:'2020'}),await check(entries,{officialLatest:287}),await check(entries,{episode:200}),await check(entries,{}, {...row,source:'unknown'}),await check(entries,{}, {...row,workTitle:'其他作品'}),await check(entries,{},row,'W 完美 剧场版')])assert.deepEqual(bad.resources,[]);
 });
+
+test('多多与二小反审核目录（含4K2/4KK画质子目录）、拼音首字母目录和外语片精确目录均可核对', async () => {
+  const title = '美顺与长生', category = 'tv', year = '2026';
+  const erxiao = { ...resource, id: 'erxiao', url: 'https://pan.quark.cn/s/erxiao', title, workTitle: title, year, category, source: 'erxiaopan', latestEpisode: 4 };
+  const duoduo = { ...resource, id: 'duoduo', url: 'https://pan.quark.cn/s/duoduo', title, workTitle: title, year, category, source: 'duoduo', latestEpisode: 4 };
+  const erxiaoShare = {
+    title: '蒋长顺茶几',
+    videoCount: 8,
+    entries: [
+      { fid: 'root', name: '蒋长顺茶几', isDirectory: true },
+      { fid: 'f1', name: '4K2', isDirectory: true },
+      { fid: 'f2', name: '4KK', isDirectory: true },
+      ...[1, 2, 3, 4].map(n => ({ fid: 'v' + n, name: `0${n}.mp4`, isVideo: true, episodeNumber: n, ancestorFids: ['root', 'f1'], size: 5000 })),
+      ...[1, 2, 3, 4].map(n => ({ fid: 'k' + n, name: `0${n}-4K.mp4`, isVideo: true, episodeNumber: n, ancestorFids: ['root', 'f2'], size: 3000 }))
+    ]
+  };
+  const duoduoShare = {
+    title: 'MEISHUN',
+    videoCount: 4,
+    entries: [
+      { fid: 'root', name: 'MEISHUN', isDirectory: true },
+      ...[1, 2, 3, 4].map(n => ({ fid: 's' + n, name: `S01E0${n}.mp4`, isVideo: true, episodeNumber: n, ancestorFids: ['root'], size: 2500 }))
+    ]
+  };
+  const ok1 = await verifySearchResults([erxiao], options({ title, category, year, officialLatest: 4, inspect: async () => erxiaoShare }));
+  assert.deepEqual(ok1.resources[0]?.verification.requiredEpisodes, [1, 2, 3, 4]);
+  const ok2 = await verifySearchResults([duoduo], options({ title, category, year, officialLatest: 4, inspect: async () => duoduoShare }));
+  assert.deepEqual(ok2.resources[0]?.verification.requiredEpisodes, [1, 2, 3, 4]);
+  const romanized = await verifySearchResults([duoduo], options({ title, category, year, officialLatest: 4, inspect: async () => ({ ...duoduoShare, title: 'Mei.SHun.Yu.C.S (2026)', entries: duoduoShare.entries.map(e => e.isDirectory ? { ...e, name: 'Mei.SHun.Yu.C.S (2026)' } : e) }) }));
+  assert.deepEqual(romanized.resources[0]?.verification.requiredEpisodes, [1, 2, 3, 4]);
+
+  const foreignMovie = { ...resource, id: 'movie', url: 'https://pan.quark.cn/s/movie', title: '寒夜怪谈', workTitle: '寒夜怪谈', year: '2026', category: 'movie', source: 'quark4k' };
+  const movieOk = await verifySearchResults([foreignMovie], options({ title: '寒夜怪谈', category: 'movie', year: '2026', inspect: async () => ({
+    title: 'H 寒夜怪谈 (2026) 4K DV&HDR', videoCount: 1,
+    entries: [{ fid: 'r', name: 'H 寒夜怪谈 (2026) 4K DV&HDR', isDirectory: true },
+      { fid: 'm', name: 'Ebenezer.2026.2160p.WEB-DL.DDP5.1.H265.mkv', isVideo: true, episodeNumber: 0, ancestorFids: ['r'], size: 5000 }]
+  }) }));
+  assert.deepEqual(movieOk.resources[0]?.verification.selectedFids, ['m']);
+  const movieWrongYear = await verifySearchResults([foreignMovie], options({ title: '寒夜怪谈', category: 'movie', year: '2026', inspect: async () => ({
+    title: 'H 寒夜怪谈 (2026) 4K DV&HDR', videoCount: 1,
+    entries: [{ fid: 'r', name: 'H 寒夜怪谈 (2026) 4K DV&HDR', isDirectory: true },
+      { fid: 'm', name: 'Ebenezer.2025.2160p.WEB-DL.H265.mkv', isVideo: true, episodeNumber: 0, ancestorFids: ['r'], size: 5000 }]
+  }) }));
+  assert.equal(movieWrongYear.resources.length, 0);
+});

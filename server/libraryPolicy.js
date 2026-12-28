@@ -37,7 +37,7 @@ export const isAncillaryVideoPath = value => String(value || '').split('/').some
 const cleanTitle = value => searchTitleKey(value);
 const animeReleaseMonth = /((?:19|20)\d{2})[.-](?:0?[1-9]|1[0-2])$/u;
 const isReadingTitle = value => /^(?=[\p{Script=Han}\d]{2,24}$)\p{Script=Han}+(?:[1-9]\p{Script=Han}+)?$/u.test(value);
-const releaseTags = /^(?:(?:19|20)\d{2}|[248]k|(?:360|480|576|720|1080|1440|2160)p|(?:8|10|12)bit|(?:24|25|30|48|50|60|120)(?:fps|帧率?)|hq|uhd|fhd|hdr(?:10plus|10|vivid)?|sdr|dv|dolbyvision|杜比视界|杜比全景声|atmos|ddp?(?:20|[257]1)?|dtshdma|dts(?:[257]1)?|aac|truehd|flac|ac3|eac3|h26[45]|x26[45]|hevc|avc|av1|webdl|webrip|bluray|bdrip|remux|web|正片|高清|超清|臻彩|蓝光|原盘|中字|中文字幕|国语|粤语|双语|简繁|无水印|全集|完结|更新至?\d+集?|全\d+集|\d+集全?|(?:每?周|星期)[一二三四五六日天](?:更新)?|(?:高|低)码率?)*$/i;
+const releaseTags = /^(?:(?:19|20)\d{2}|[248]k(?:k|[1-9])?|(?:360|480|576|720|1080|1440|2160)p|(?:8|10|12)bit|(?:24|25|30|48|50|60|120)(?:fps|帧率?)|hq|uhd|fhd|hdr(?:10plus|10|vivid)?|sdr|dv|dolbyvision|杜比视界|杜比全景声|atmos|ddp?(?:[1257][01])?|dtshdma|dts(?:[1257][01])?|aac(?:[1257][01])?|truehd|flac|ac3|eac3|h26[45]|x26[45]|hevc|avc|av1|webdl|webrip|bluray|bdrip|remux|web|正片|高清|超清|臻彩|蓝光|原盘|中字|中文字幕|国语|粤语|双语|简繁|无水印|全集|完结|更新至?\d+集?|全\d+集|\d+集全?|(?:每?周|星期)[一二三四五六日天](?:更新)?|(?:高|低)码率?)*$/i;
 const titleMatches = (title, value) => {
   const expected = cleanTitle(title), actual = cleanTitle(value);
   return expected.length >= 2 && actual.startsWith(expected) && releaseTags.test(actual.slice(expected.length));
@@ -107,6 +107,15 @@ function mixedReadingMatches(title, label, alternativeReading) {
   });
 }
 
+function romanizedPrefixMatches(syllables, text, index = 0, offset = 0, fullCount = 0) {
+  if (index === syllables.length) return offset === text.length && fullCount >= 2;
+  const syllable = syllables[index];
+  if (!syllable) return false;
+  if (text.startsWith(syllable, offset) && romanizedPrefixMatches(syllables, text, index + 1, offset + syllable.length, fullCount + 1)) return true;
+  if (syllable.length > 1 && text[offset] === syllable[0] && romanizedPrefixMatches(syllables, text, index + 1, offset + 1, fullCount)) return true;
+  return false;
+}
+
 // Strip only a complete release suffix. A numeric update label can legitimately differ
 // between the share header and its newer directory listing.
 function readingMatches(title, directory, year, allowRomanized, seasonScoped = false, datedDirectory = false, allowAlternativeReading = false) {
@@ -122,7 +131,8 @@ function readingMatches(title, directory, year, allowRomanized, seasonScoped = f
   const mixedLabels = marked ? [label, cleanTitle(directory.replace(/丨/g, ''))] : [label];
   if (allowRomanized && mixedLabels.some(value => mixedReadingMatches(titleKey, value, allowAlternativeReading))) return true;
   if (!marked && !dated && !datedDirectory) return false;
-  if (allowRomanized && dated && label === expected.join('') + year) return true;
+  if (allowRomanized && dated && (label === expected.join('') + year
+    || (year && label.endsWith(year) && romanizedPrefixMatches(expected, label.slice(0, -year.length))))) return true;
   const chars = [...label], length = [...titleKey].length;
   const text = chars.slice(0, length).join('');
   if (chars.length < length || !isReadingTitle(text) || !releaseTags.test(chars.slice(length).join(''))) return false;
@@ -203,7 +213,7 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
   if (laterSeason && (!Number.isInteger(officialLatest) || officialLatest <= 0 || officialLatest > 5000)) return [];
   const wanted = seasonsIn(work.title)[0] ?? seasonsIn(postedTitle)[0];
   const trusted = Boolean(postedTitle && /^\d{4}$/.test(publication.year || '') && publicationCategory === work.category
-    && ['erxiaopan', 'quark4k', 'Quark_Movies', 'guoman4K'].includes(publication.source));
+    && ['erxiaopan', 'duoduo', 'quark4k', 'Quark_Movies', 'guoman4K'].includes(publication.source));
   const titles = [work.title, postedTitle, ...(trusted ? publication.workTitleAliases || [] : [])].filter(Boolean).flatMap(workTitleKeys);
   const named = text => titles.some(title => titleMatches(title, text) || titleMatches(title, text.replace(seasonMarker, '')));
   const postedReadings = work.category === 'anime'
@@ -255,6 +265,8 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
     ? Number(name.match(/更新至?\s*第?\s*(\d{1,4})\s*[集话]/u)?.[1] || 0) : 0;
   const singleFeature = theatrical && trusted && !publication.runtimeMinutes
     && details.entries.filter(entry => entry.isVideo && !supplemental.test(entry.name)).length === 1;
+  const soleMovieVideo = trusted && work.category === 'movie' && rootMatch === 'title' && year
+    && details.entries.filter(entry => entry.isVideo && !supplemental.test(entry.name.replace(work.title, ''))).length === 1;
   const folders = new Map(details.entries.filter(entry => entry.isDirectory).map(entry => [entry.fid, entry.name]));
   const isShareRoot = part => String(part || '').normalize('NFKC').trim() === share;
   const mediaSubdirs = new Set();
@@ -341,9 +353,12 @@ export function matchingShareFiles(work, details, publication = {}, { allowUnspe
     const datedIssue = date && (!year || date[1] === year) && Number(date[2]) >= 1 && Number(date[2]) <= 12 && Number(date[3]) >= 1
       && Number(date[3]) <= new Date(Date.UTC(+date[1], +date[2], 0)).getUTCDate() && Number(date[4]) === entry.episodeNumber
       && (identified || parents.every(part => isShareRoot(part) || qualityFolder(part)));
+    // A foreign movie distributed inside an exact-title folder often uses its original Latin release name + year.
+    const foreignMovieRelease = soleMovieVideo && identified && !/[\p{Script=Han}]/u.test(stem)
+      && /^[a-z0-9][a-z0-9 ._-]{2,}/i.test(stem) && years(stem).includes(year);
     const corroborated = entry.sidecarTag && subtitledFolders.has(parentKey(entry)) && !ambiguousSubtitles.has(parentKey(entry)) && neutral && runtimeMatches;
     const accept = durationOk && ((ownTitle && (identified || (trusted && (work.category !== 'movie' || years(stem).includes(year)))))
-      || ((identified || opaqueEpisode) && neutral) || theatricalFeature || datedIssue);
+      || ((identified || opaqueEpisode) && neutral) || foreignMovieRelease || theatricalFeature || datedIssue);
     if (!accept && corroborated) viaSubtitle.add(entry);
     if (accept || corroborated) for (const n of fileSeasons) foundSeasons.add(n);
     return accept || corroborated;
