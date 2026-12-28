@@ -59,7 +59,7 @@ function mergeResults(lists) {
 
 /** A search returns only this operation's results; no stored results or fallback queries. */
 export class ResourceSearchService {
-  constructor({ fetchImpl, urls = configuredSearchUrls(), channels = configuredSearchChannels(), source = configuredSource(), timeoutMs = configuredTimeout(), maxConcurrent = 4, catalogSearch, channelSearch, publicFeedSearch, forumSearch } = {}) {
+  constructor({ fetchImpl, urls = configuredSearchUrls(), channels = configuredSearchChannels(), source = configuredSource(), timeoutMs = configuredTimeout(), maxConcurrent = 4, catalogSearch, duoduoSearch, channelSearch, publicFeedSearch, forumSearch } = {}) {
     this.fetchImpl = fetchImpl ?? globalThis.fetch;
     this.urls = [...new Set(urls || [])];
     this.useCatalog = urls === undefined;
@@ -68,6 +68,7 @@ export class ResourceSearchService {
     this.maxConcurrent = maxConcurrent;
     this.inFlight = new Map();
     this.catalogSearch = catalogSearch || new CatalogResourceSearch({ fetchImpl, timeoutMs });
+    this.duoduoSearch = duoduoSearch || new CatalogResourceSearch({ fetchImpl, timeoutMs, origin: 'https://tv.yydsys.top', source: 'duoduo' });
     this.channelSearch = channelSearch || new ChannelResourceSearch({ fetchImpl, timeoutMs: Math.min(timeoutMs, 5000) });
     this.publicFeedSearch = publicFeedSearch || new PublicFeedResourceSearch({ fetchImpl, timeoutMs: Math.min(timeoutMs, 6500) });
     this.forumSearch = forumSearch || new ForumResourceSearch({ fetchImpl, timeoutMs });
@@ -90,7 +91,7 @@ export class ResourceSearchService {
   async run(keyword, category) {
     category = workFormat(keyword, category);
     if (this.useCatalog) {
-      const names = ['erxiaopan', 'public_guoman4K', 'quark4k', ...this.channels];
+      const names = ['erxiaopan', 'duoduo', 'public_guoman4K', 'quark4k', ...this.channels];
       const sources = [];
       const inspect = async (name, loader) => {
         const started = Date.now();
@@ -108,6 +109,7 @@ export class ResourceSearchService {
       };
       const results = await Promise.allSettled([
         inspect('erxiaopan', () => this.catalogSearch.search(keyword, { category })),
+        inspect('duoduo', () => this.duoduoSearch.search(keyword, { category })),
         inspect('public_guoman4K', () => this.publicFeedSearch.search(keyword, { category })),
         inspect('quark4k', () => this.forumSearch.search(keyword, { category })),
         ...this.channels.map(channel => inspect(channel, () => this.channelSearch.search(keyword, { category, channel })))

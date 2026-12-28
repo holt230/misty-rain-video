@@ -94,7 +94,28 @@ test('旧Compose自带聚合地址自动迁移，管理员自定义地址保持�
 
 test('不同类型的在途搜索隔离，默认不启动或请求20秒聚合器', async () => {
   const calls = [];
-  const service = new ResourceSearchService({ forumSearch:{search:async()=>({total:0,merged_by_type:{quark:[]}})}, publicFeedSearch: { search: async () => ({ total: 0, merged_by_type: { quark: [] } }) }, channelSearch: { search: async () => ({ total: 0, merged_by_type: { quark: [] } }) }, catalogSearch: { search: async (keyword, options) => { calls.push({ keyword, category: options.category }); return { total: 0, merged_by_type: { quark: [] } }; } } });
+  const service = new ResourceSearchService({ duoduoSearch: { search: async () => ({ total: 0, merged_by_type: { quark: [] } }) }, forumSearch:{search:async()=>({total:0,merged_by_type:{quark:[]}})}, publicFeedSearch: { search: async () => ({ total: 0, merged_by_type: { quark: [] } }) }, channelSearch: { search: async () => ({ total: 0, merged_by_type: { quark: [] } }) }, catalogSearch: { search: async (keyword, options) => { calls.push({ keyword, category: options.category }); return { total: 0, merged_by_type: { quark: [] } }; } } });
   await Promise.all([service.search('斗破苍穹', { category: 'anime' }), service.search('斗破苍穹', { category: 'tv' })]);
   assert.equal(calls.length, 2); assert.deepEqual(calls.map(x => x.category), ['anime', 'tv']);
+});
+
+test('多多索引源复用结构化解析逻辑，识别剧集/短剧分类并限制同源详情', async () => {
+  const duoduoIndex = index.replaceAll('斗破苍穹年番', '美顺与长生').replaceAll('动漫', '多多剧集').replaceAll('更新至第219集', '更新至04集');
+  const duoduoDetail = detail.replaceAll('斗破苍穹年番', '美顺与长生').replaceAll('更新至第219集', '更新至04集');
+  const urls = [];
+  const search = new CatalogResourceSearch({
+    origin: 'https://tv.yydsys.top',
+    source: 'duoduo',
+    fetchImpl: async url => {
+      urls.push(String(url));
+      return html(String(url).includes('/vod/search/') ? duoduoIndex : duoduoDetail);
+    }
+  });
+  const result = await search.search('美顺与长生', { category: 'tv' });
+  assert.equal(result.total, 1);
+  assert.equal(result.merged_by_type.quark[0].source, 'duoduo');
+  assert.equal(result.merged_by_type.quark[0].category, 'tv');
+  assert.equal(result.merged_by_type.quark[0].latest_episode, 4);
+  assert.match(urls[0], /^https:\/\/tv\.yydsys\.top\//);
+  assert.match(urls[1], /^https:\/\/tv\.yydsys\.top\//);
 });

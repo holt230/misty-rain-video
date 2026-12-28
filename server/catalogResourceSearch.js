@@ -15,14 +15,17 @@ function findAll(root, predicate) {
   visit(root); return result;
 }
 const firstClass = (root, name) => findAll(root, node => hasClass(node, name))[0];
-const categoryOf = value => /动漫|动画/.test(value) ? 'anime' : /电影/.test(value) ? 'movie' : /剧集|电视剧/.test(value) ? 'tv' : /综艺/.test(value) ? 'variety' : undefined;
-const canonicalDetail = value => {
-  try { const url = new URL(value, ORIGIN); return url.origin === ORIGIN && /^\/(?:index\.php\/)?vod\/detail\/id\/\d+\.html$/.test(url.pathname) ? url.href : ''; }
+const categoryOf = value => /动漫|动画|国漫|日漫|番剧/.test(value) ? 'anime'
+  : /电影/.test(value) ? 'movie'
+  : /剧集|电视剧|短剧|国剧|国产剧|陆剧|美剧|韩剧|日剧|港剧|台剧|泰剧|英剧/.test(value) ? 'tv'
+  : /综艺/.test(value) ? 'variety' : undefined;
+const canonicalDetail = (value, origin = ORIGIN) => {
+  try { const url = new URL(value, origin); return url.origin === origin && /^\/(?:index\.php\/)?vod\/detail\/id\/\d+\.html$/.test(url.pathname) ? url.href : ''; }
   catch { return ''; }
 };
 const countEpisode = value => Number(value.match(/(?:更新至|更新|第|全)\s*(?:第)?\s*(\d+)\s*集/)?.[1] || 0);
 
-export function parseResourceIndex(html, keyword, category = 'all') {
+export function parseResourceIndex(html, keyword, category = 'all', origin = ORIGIN) {
   const doc = parse(html);
   const cards = findAll(doc, node => hasClass(node, 'module-search-item'));
   if (!cards.length && !findAll(doc, node => hasClass(node, 'mac_total')).length) throw failure('搜索来源页面结构异常', 'RESOURCE_SEARCH_INVALID_RESPONSE');
@@ -32,7 +35,7 @@ export function parseResourceIndex(html, keyword, category = 'all') {
     const anchor = heading && findAll(heading, node => node.tagName === 'a')[0];
     const title = clean(anchor);
     if (!anchor || !isExactWorkTitle(keyword, title)) continue;
-    const detailUrl = canonicalDetail(attr(anchor, 'href'));
+    const detailUrl = canonicalDetail(attr(anchor, 'href'), origin);
     const metadata = firstClass(card, 'video-info-aux');
     const kind = metadata ? categoryOf(clean(metadata)) : undefined;
     if (category !== 'all' && kind && kind !== category) continue;
@@ -42,11 +45,11 @@ export function parseResourceIndex(html, keyword, category = 'all') {
   }
   const next = findAll(doc, node => node.tagName === 'a' && attr(node, 'title') === '下一页')[0];
   let nextUrl = '';
-  try { const url = new URL(attr(next || {}, 'href'), ORIGIN); if (next && url.origin === ORIGIN && /^\/(?:index\.php\/)?vod\/search\//.test(url.pathname)) nextUrl = url.href; } catch { /* No next page. */ }
+  try { const url = new URL(attr(next || {}, 'href'), origin); if (next && url.origin === origin && /^\/(?:index\.php\/)?vod\/search\//.test(url.pathname)) nextUrl = url.href; } catch { /* No next page. */ }
   return { matches, nextUrl };
 }
 
-export function parseResourceDetail(html, work) {
+export function parseResourceDetail(html, work, source = 'erxiaopan') {
   const doc = parse(html);
   const root = firstClass(doc, 'view-heading');
   const titleNode = root && findAll(root, node => node.tagName === 'h1' && hasClass(node, 'page-title'))[0];
@@ -67,7 +70,7 @@ export function parseResourceDetail(html, work) {
       const parentText = clean(row.parentNode || row);
       password ||= parentText.match(/(?:提取码|访问码|密码)\s*[:：]?\s*([a-zA-Z0-9]{4})/)?.[1] || '';
       results.set(url, { url, password, note: work.title, work_title: work.title, category: work.category, year: work.year,
-        update_text: updateText, latest_episode: countEpisode(updateText), datetime: '', source: 'erxiaopan', source_url: work.detailUrl });
+        update_text: updateText, latest_episode: countEpisode(updateText), datetime: '', source, source_url: work.detailUrl });
     }
   }
   return [...results.values()];
@@ -75,7 +78,9 @@ export function parseResourceDetail(html, work) {
 
 /** One submitted title, one existing source, matched details only; no cache or fallback. */
 export class CatalogResourceSearch {
-  constructor({ fetchImpl = globalThis.fetch, timeoutMs = 8000 } = {}) { this.fetchImpl = fetchImpl; this.timeoutMs = timeoutMs; }
+  constructor({ fetchImpl = globalThis.fetch, timeoutMs = 8000, origin = ORIGIN, source = 'erxiaopan' } = {}) {
+    this.fetchImpl = fetchImpl; this.timeoutMs = timeoutMs; this.origin = origin; this.source = source;
+  }
   async search(keyword, { category = 'all', signal } = {}) {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -92,7 +97,7 @@ export class CatalogResourceSearch {
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
   async page(url, signal) {
-    const response = await this.fetchImpl(url, { signal, headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0', Referer: ORIGIN + '/' }, redirect: 'error' });
+    const response = await this.fetchImpl(url, { signal, headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0', Referer: this.origin + '/' }, redirect: 'error' });
     if (!response.ok) throw failure(`搜索来源返回 HTTP ${response.status}`);
     return readWebResponseText(response, { maxBytes: 2 * 1024 * 1024, idleTimeoutMs: this.timeoutMs });
   }
@@ -101,9 +106,9 @@ export class CatalogResourceSearch {
     const base = category !== 'movie' && seasonQuery(keyword)?.base;
     let works = [];
     for (const lookup of base ? [keyword, base] : [keyword]) {
-      let pageUrl = `${ORIGIN}/index.php/vod/search/wd/${encodeURIComponent(lookup)}.html`;
+      let pageUrl = `${this.origin}/index.php/vod/search/wd/${encodeURIComponent(lookup)}.html`;
       for (let page = 0; page < 2 && pageUrl && !works.length; page++) {
-        const result = parseResourceIndex(await this.page(pageUrl, signal), keyword, category);
+        const result = parseResourceIndex(await this.page(pageUrl, signal), keyword, category, this.origin);
         works = result.matches; pageUrl = result.nextUrl;
       }
       if (works.length) break;
@@ -114,7 +119,7 @@ export class CatalogResourceSearch {
     let failed = false;
     // Two matched detail requests at a time; unrelated works are never opened.
     for (let start = 0; start < selected.length; start += 2) {
-      const batch = await Promise.allSettled(selected.slice(start, start + 2).map(async work => parseResourceDetail(await this.page(work.detailUrl, signal), work)));
+      const batch = await Promise.allSettled(selected.slice(start, start + 2).map(async work => parseResourceDetail(await this.page(work.detailUrl, signal), work, this.source)));
       for (const result of batch) { if (result.status === 'fulfilled') resolved.push(...result.value); else failed = true; }
     }
     if (failed && !resolved.length) throw failure('搜索来源详情请求失败，请重试');

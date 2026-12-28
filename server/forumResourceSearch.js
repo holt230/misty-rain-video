@@ -5,19 +5,33 @@ import { isExactWorkTitle, isTheatricalTitle, knownAnimeEdition } from './search
 const ORIGIN = 'https://quark4k.com';
 const fail = (message, code = 'RESOURCE_SEARCH_INVALID_RESPONSE') => Object.assign(new Error(message), { code, statusCode: 503 });
 const text = node => node?.nodeName === '#text' ? node.value : (node?.childNodes || []).map(text).join('');
-const workName = value => String(value || '').normalize('NFKC').replace(/\p{Cf}/gu, '').replace(/^(?:【(?:国漫|动漫|动画|日漫|动画电影|电影|电视剧|剧集|综艺)】\s*)+/, '')
+const workName = value => String(value || '').normalize('NFKC').replace(/\p{Cf}/gu, '')
+  .replace(/^(?:[【\[](?:国漫|动漫|动画|日漫|动画电影|电影|电视剧|剧集|美剧|韩剧|日剧|国剧|国产剧|陆剧|英剧|泰剧|港剧|台剧|短剧|综艺)[】\]]\s*)+/, '')
   .split(/\s*[\[(](?:19|20)\d{2}[\])]/)[0].replace(/^动漫\s*《(.+)》$/u, '$1').replace(/\s+(?:4K|1080P|2160P|蓝光|高清|夸克).*$/i, '').trim();
-const categoryOf = title => /【(?:动画电影|电影)】/.test(title) ? 'movie' : /【(?:国漫|动漫|动画|日漫)】|^动漫\s*《/.test(title) ? 'anime' : /【(?:电视剧|剧集)】/.test(title) ? 'tv' : /【综艺】/.test(title) ? 'variety' : undefined;
+const categoryFromTitle = title => /[【\[](?:动画电影|电影)[】\]]/.test(title) ? 'movie'
+  : /[【\[](?:国漫|动漫|动画|日漫)[】\]]|^动漫\s*《/.test(title) ? 'anime'
+  : /[【\[](?:电视剧|剧集|美剧|韩剧|日剧|国剧|国产剧|陆剧|英剧|泰剧|港剧|台剧|短剧)[】\]]/.test(title) ? 'tv'
+  : /[【\[]综艺[】\]]/.test(title) ? 'variety' : undefined;
+const categoryFromTags = tagNames => {
+  const joined = tagNames.join(' ');
+  if (/动画电影|电影/.test(joined)) return 'movie';
+  if (/动漫|动画|国漫|日漫|番剧/.test(joined)) return 'anime';
+  if (/电视剧|剧集|美剧|韩剧|日剧|国剧|国产剧|短剧/.test(joined)) return 'tv';
+  if (/综艺/.test(joined)) return 'variety';
+  return undefined;
+};
 
 export function parseForumResources(payload, keyword, category = 'all') {
   if (!Array.isArray(payload?.data) || (payload.data.length > 0 && !Array.isArray(payload?.included))) throw fail('公开资源论坛响应异常');
   const posts = new Map((payload.included || []).filter(row => row.type === 'posts' && /^\d{1,16}$/.test(String(row.id))).map(row => [String(row.id), row]));
+  const tags = new Map((payload.included || []).filter(row => row.type === 'tags' && row.id != null).map(row => [String(row.id), String(row.attributes?.name || '')]));
   const found = new Map();
   for (const row of payload.data.slice(0, 30)) {
     if (row.type !== 'discussions' || !/^\d{1,16}$/.test(String(row.id))) continue;
     const title = String(row.attributes?.title || '').slice(0, 500), work = workName(title);
     const year = title.match(/[\[(]((?:19|20)\d{2})[\])]/)?.[1] || '';
-    const kind = year && isTheatricalTitle(work) ? 'movie' : categoryOf(title);
+    const tagNames = (row.relationships?.tags?.data || []).map(tag => tags.get(String(tag?.id || '')) || '').filter(Boolean);
+    const kind = year && isTheatricalTitle(work) ? 'movie' : categoryFromTitle(title) || categoryFromTags(tagNames);
     if (!kind || (category !== 'all' && category !== kind) || !isExactWorkTitle(keyword, work) || /小说|有声|壁纸|电子书|预告|花絮|解说/.test(title.replace(work, ''))) continue;
     const ids = [row.relationships?.mostRelevantPost?.data?.id, row.relationships?.firstPost?.data?.id].filter(Boolean).map(String);
     for (const id of [...new Set(ids)]) {
@@ -60,7 +74,7 @@ export class ForumResourceSearch {
         new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); reject(fail('公开资源论坛查询超时', 'RESOURCE_SEARCH_TIMEOUT')); }, this.timeoutMs); }),
         (async () => {
           const lookup = knownAnimeEdition(keyword, category)?.lookup || keyword;
-          const params = new URLSearchParams({ 'filter[q]': lookup, 'page[limit]': '30', include: 'mostRelevantPost,firstPost' });
+          const params = new URLSearchParams({ 'filter[q]': lookup, 'page[limit]': '30', include: 'mostRelevantPost,firstPost,tags' });
           const response = await this.fetchImpl(ORIGIN + '/api/discussions?' + params, { signal: controller.signal, redirect: 'error',
             headers: { Accept: 'application/json', 'User-Agent': 'MistyRainVideo/1.0', Referer: ORIGIN + '/' } });
           if (!response.ok) throw fail('公开资源论坛返回 HTTP ' + response.status, 'RESOURCE_SEARCH_HTTP_ERROR');

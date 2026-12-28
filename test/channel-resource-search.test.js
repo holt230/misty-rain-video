@@ -10,7 +10,7 @@ const post = (heading, link, id = 1) => `<div class="tgme_widget_message" data-p
 const page = (...posts) => `<main class="tgme_channel_history">${posts.join('')}</main>`;
 const link = id => `https://pan.quark.cn/s/${id}`;
 const empty = () => ({ total: 0, merged_by_type: { quark: [] } });
-const createService=options=>new ResourceSearchService({channels:[],forumSearch:{search:async()=>empty()},publicFeedSearch:{search:async()=>empty()},...options});
+const createService=options=>new ResourceSearchService({channels:[],duoduoSearch:{search:async()=>empty()},forumSearch:{search:async()=>empty()},publicFeedSearch:{search:async()=>empty()},...options});
 
 test('默认服务给频道的 TCP 连接留足时间，保留进程的网络默认值', async t => {
   const globalTimeout = getDefaultAutoSelectFamilyAttemptTimeout();
@@ -99,7 +99,7 @@ test('关闭频道时公开网页索引仍可独立查询',async()=>{
  const service=createService({channels:[],catalogSearch:{search:async()=>empty()},channelSearch:{search:async()=>{channels++;throw new Error('should not run');}}});
  const result=await service.search('斗破苍穹');
  assert.equal(channels,0);assert.equal(result.partial,false);
- assert.deepEqual(result.sources.map(source=>source.name),['erxiaopan','public_guoman4K','quark4k']);
+ assert.deepEqual(result.sources.map(source=>source.name),['erxiaopan','duoduo','public_guoman4K','quark4k']);
 });
 
 test('默认频道列表随空配置更新，none 与显式空列表可关闭',t=>{
@@ -140,7 +140,7 @@ test('显式频道失败时返回稳定来源诊断，不把密钥和原始异�
  t.mock.method(console,'warn',()=>{});
  const service=createService({channels:['guoman4K'],catalogSearch:{search:async()=>({total:1,merged_by_type:{quark:[{url:link('current'),note:'斗破苍穹年番'}]}})},channelSearch:{search:async()=>{throw Object.assign(new Error('http://user:private@proxy.invalid'),{code:'ECONNRESET'});}}});
  const result=await service.search('斗破苍穹');assert.equal(result.partial,true);
- assert.deepEqual(result.sources.map(({name,status,code})=>({name,status,code})),[{name:'erxiaopan',status:'success',code:undefined},{name:'public_guoman4K',status:'success',code:undefined},{name:'quark4k',status:'success',code:undefined},{name:'guoman4K',status:'failed',code:'RESOURCE_SEARCH_UNAVAILABLE'}]);
+ assert.deepEqual(result.sources.map(({name,status,code})=>({name,status,code})),[{name:'erxiaopan',status:'success',code:undefined},{name:'duoduo',status:'success',code:undefined},{name:'public_guoman4K',status:'success',code:undefined},{name:'quark4k',status:'success',code:undefined},{name:'guoman4K',status:'failed',code:'RESOURCE_SEARCH_UNAVAILABLE'}]);
  assert.doesNotMatch(JSON.stringify(result),/private|proxy.invalid/);
 });
 
