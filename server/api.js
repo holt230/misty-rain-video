@@ -30,26 +30,39 @@ export const createApiContext = ({ dataDir = path.resolve(__dirname, '..', 'data
   const credentialStore = new QuarkCredentialStore(dataDir);
   const libraryConfigStore = new LibraryConfigStore(dataDir);
   const tvPlaybackClient = new TvPlaybackClient(credentialStore);
-  const userContexts = new Map();
+  const folderContexts = new Map();
+  const profileContexts = new Map();
   const userContext = user => {
-    const key = user.folder;
-    if (userContexts.has(key)) return userContexts.get(key);
-    const userDataDir = path.resolve(dataDir, 'users', key);
-    const isAdmin = user.role === 'admin';
-    const value = {
-      mediaRepository: new MediaRepository(userDataDir, {
-        legacyFilePath: isAdmin ? path.resolve(dataDir, 'media_cards.json') : ''
-      }),
-      libraryViewRepository: new LibraryViewRepository(userDataDir, {
-        legacyFilePath: isAdmin ? path.resolve(dataDir, 'library_view.json') : ''
-      }),
-      playbackCache: new PlaybackCacheRepository(userDataDir),
-      playbackHistory: new PlaybackHistoryRepository(userDataDir),
-      playerPreferences: new PlayerPreferencesStore(userDataDir),
-      maintenanceRepository: new LibraryMaintenanceRepository(userDataDir)
-    };
-    userContexts.set(key, value);
-    return value;
+    const folderKey = user.folder;
+    let folderState = folderContexts.get(folderKey);
+    if (!folderState) {
+      const libraryDataDir = path.resolve(dataDir, 'users', folderKey);
+      const isAdminLibrary = user.role === 'admin' || authService.isAdminFolder(folderKey);
+      folderState = {
+        mediaRepository: new MediaRepository(libraryDataDir, {
+          legacyFilePath: isAdminLibrary ? path.resolve(dataDir, 'media_cards.json') : ''
+        }),
+        libraryViewRepository: new LibraryViewRepository(libraryDataDir, {
+          legacyFilePath: isAdminLibrary ? path.resolve(dataDir, 'library_view.json') : ''
+        }),
+        playbackCache: new PlaybackCacheRepository(libraryDataDir),
+        maintenanceRepository: new LibraryMaintenanceRepository(libraryDataDir)
+      };
+      folderContexts.set(folderKey, folderState);
+    }
+    const usePrimary = authService.usesPrimaryProfileDir(user);
+    const profileDir = usePrimary
+      ? path.resolve(dataDir, 'users', folderKey)
+      : path.resolve(dataDir, 'profiles', user.username);
+    let profileState = profileContexts.get(profileDir);
+    if (!profileState) {
+      profileState = {
+        playbackHistory: new PlaybackHistoryRepository(profileDir),
+        playerPreferences: new PlayerPreferencesStore(profileDir)
+      };
+      profileContexts.set(profileDir, profileState);
+    }
+    return { ...folderState, ...profileState };
   };
   const context = {
     authService,
@@ -300,6 +313,13 @@ export const handleApiRequest = async (request, response, context) => {
 
     const user = context.authService.authenticate(request);
     const userData = context.userContext(user);
+    const folderHistories = () => {
+      const peers = typeof context.authService.usersForFolder === 'function'
+        ? context.authService.usersForFolder(user.folder)
+        : [user];
+      const histories = peers.length ? peers.map(peer => context.userContext(peer).playbackHistory) : [userData.playbackHistory];
+      return [...new Set(histories)];
+    };
     if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method || '')) {
       context.authService.assertSameOrigin(request);
     }
@@ -357,7 +377,7 @@ export const handleApiRequest = async (request, response, context) => {
     if (pathname.startsWith('/api/danmaku/')) {
       const service = context.danmaku;
       if (pathname === '/api/danmaku/segment' && request.method === 'GET') {
-        service.limit(user.folder, 'segment');
+        service.limit(user.username || user.folder, 'segment');
         sendSuccess(response, await service.segment(
           { platform: url.searchParams.get('platform'), id: url.searchParams.get('id') },
           Number(url.searchParams.get('index')), url.searchParams.get('refresh') === '1'
@@ -365,7 +385,7 @@ export const handleApiRequest = async (request, response, context) => {
         return true;
       }
       if (request.method === 'POST' && ['/api/danmaku/match', '/api/danmaku/select'].includes(pathname)) {
-        service.limit(user.folder, 'match');
+        service.limit(user.username || user.folder, 'match');
         const input = await readRequestBody(request, 8 * 1024);
         const result = pathname.endsWith('/match') ? await service.match(user.folder, input) : await service.select(user.folder, input);
         sendSuccess(response, result);
@@ -479,7 +499,7 @@ export const handleApiRequest = async (request, response, context) => {
           const { quarkRequiredEpisodes, quarkVerifiedShareTitle, quarkFileChecks, ...persistentItem } = item;
           if (imported.replacedFid) {
             userData.mediaRepository.removeFid(imported.replacedFid);
-            userData.playbackHistory.removeByMediaFid(imported.replacedFid);
+            for (const history of folderHistories()) history.removeByMediaFid(imported.replacedFid);
           }
           userData.mediaRepository.save({
             ...persistentItem, ...imported.item, poster: persistablePoster(item.poster),
@@ -513,11 +533,11 @@ export const handleApiRequest = async (request, response, context) => {
         if (quarkFid) {
           const result = await context.quarkGateway.trashLibraryItem(quarkFid, user);
           userData.mediaRepository.removeFid(quarkFid);
-          userData.playbackHistory.removeByMediaFid(quarkFid);
+          for (const history of folderHistories()) history.removeByMediaFid(quarkFid);
           sendSuccess(response, result, '当前影片目录已移入回收站');
         } else {
           userData.mediaRepository.remove(id);
-          userData.playbackHistory.removeByMediaId(id);
+          for (const history of folderHistories()) history.removeByMediaId(id);
           sendSuccess(response, { deletedCount: 1 }, '已从片单移除');
         }
         return true;

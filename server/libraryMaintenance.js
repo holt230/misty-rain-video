@@ -89,13 +89,21 @@ export class LibraryMaintenance {
   }
 
   async #executeRun({ onlyUsername = '', force = false } = {}) {
-    const users = onlyUsername
+    const rawUsers = onlyUsername
       ? this.context.authService.users.filter(record => record.username === onlyUsername)
       : this.context.authService.users;
+    let users = rawUsers;
+    if (!onlyUsername) {
+      const byFolder = new Map();
+      for (const record of [...rawUsers].sort((a, b) => Number(b.role === 'admin') - Number(a.role === 'admin'))) {
+        if (!byFolder.has(record.folder)) byFolder.set(record.folder, record);
+      }
+      users = [...byFolder.values()];
+    }
     const hasAutoCatchUp = typeof this.context.archiveBatch?.catchUpAuto === 'function';
     for (const record of users) {
       if (this.stopped) break;
-      const user = this.context.authService.publicUser(record);
+      const user = { ...this.context.authService.publicUser(record), includeLegacyRoot: Boolean(record.includeLegacyRoot || record.role === 'admin') };
       const data = this.context.userContext(user);
       const state = data.maintenanceRepository.read();
       state.items ||= {};

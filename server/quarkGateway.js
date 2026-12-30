@@ -35,12 +35,17 @@ export const QUARK_LIBRARY_FOLDERS = {
   anime: '动漫'
 };
 
-const SYSTEM_USER = { username: 'admin', folder: 'admin', role: 'admin' };
-const normalizeUser = user => ({
-  username: String(user?.username || SYSTEM_USER.username),
-  folder: String(user?.folder || SYSTEM_USER.folder),
-  role: user?.role === 'admin' ? 'admin' : 'user'
-});
+const SYSTEM_USER = { username: 'admin', folder: 'admin', role: 'admin', includeLegacyRoot: true };
+const normalizeUser = user => {
+  const role = user?.role === 'admin' ? 'admin' : 'user';
+  return {
+    username: String(user?.username || SYSTEM_USER.username),
+    folder: String(user?.folder || SYSTEM_USER.folder),
+    role,
+    includeLegacyRoot: Boolean(user?.includeLegacyRoot || role === 'admin')
+  };
+};
+const libraryAccessKey = principal => `${principal.folder}:${principal.includeLegacyRoot ? 'legacy' : 'own'}`;
 
 const videoExtensionPattern = /\.(mp4|mkv|mov|m4v|ts|avi|webm|flv|wmv|mpeg|mpg)$/i;
 const nonVideoExtensionPattern = /\.(?:srt|ass|ssa|vtt|sub|idx|nfo|txt|md|pdf|jpe?g|png|gif|webp|bmp|svg|zip|rar|7z|torrent)$/i;
@@ -406,8 +411,8 @@ const normalizeLibraryTitle = value => sanitizeFolderName(value)
   .replace(/[\s·•:：—_.,，。!！?？《》“”'"【】\[\]()（）-]+/g, '');
 
 const libraryTitleMutationKey = (principal, category, title) =>
-  `title:${principal.username}:${category}:${normalizeLibraryTitle(title)}`;
-const libraryFidMutationKey = (principal, fid) => `fid:${principal.username}:${String(fid || '').trim()}`;
+  `title:${principal.folder}:${category}:${normalizeLibraryTitle(title)}`;
+const libraryFidMutationKey = (principal, fid) => `fid:${principal.folder}:${String(fid || '').trim()}`;
 
 const genericMediaTitlePattern = /^(?:烟雨视频|我的网盘库|待识别片名|未命名影片|网盘影视资源)$/i;
 
@@ -626,7 +631,7 @@ export class QuarkGateway {
     const roots = [];
     const userRoot = await this.#getUserRoot(cookie, principal, false);
     if (userRoot) roots.push(userRoot);
-    if (principal.role === 'admin') {
+    if (principal.includeLegacyRoot) {
       const configuredRoot = await this.#getLibraryRoot(cookie, false);
       if (configuredRoot) roots.push(configuredRoot);
       const config = this.libraryConfigStore?.get?.() || {};
@@ -669,7 +674,7 @@ export class QuarkGateway {
     }
     const unique = [...new Map(items.map(item => [item.quarkFid, item])).values()]
       .sort((left, right) => collator.compare(left.title, right.title));
-    this.libraryAccessCache.set(principal.username, {
+    this.libraryAccessCache.set(libraryAccessKey(principal), {
       checkedAt: Date.now(),
       fids: new Set(unique.map(item => item.quarkFid))
     });
@@ -691,10 +696,12 @@ export class QuarkGateway {
       await this.#assertLibraryAccess(fid, principal);
       await this.#trashDriveFids([fid], cookie);
       this.driveEpisodeCache.delete(fid);
-      this.libraryAccessCache.delete(principal.username);
+      for (const key of [...this.libraryAccessCache.keys()]) {
+        if (key.startsWith(`${principal.folder}:`)) this.libraryAccessCache.delete(key);
+      }
       this.libraryUpdateCache.clear();
       for (const [sessionId, session] of this.sessions.entries()) {
-        if (session.ownerUsername === principal.username && session.kind === 'drive' && session.driveFid === fid) {
+        if (session.kind === 'drive' && session.driveFid === fid) {
           this.sessions.delete(sessionId);
         }
       }
@@ -706,7 +713,7 @@ export class QuarkGateway {
 
   async libraryFolderIds(user) {
     const principal = normalizeUser(user);
-    const cached = this.libraryAccessCache.get(principal.username);
+    const cached = this.libraryAccessCache.get(libraryAccessKey(principal));
     if (cached && Date.now() - cached.checkedAt <= 60_000) return cached.fids;
     return new Set((await this.listLibrary(principal)).map(item => item.quarkFid));
   }
@@ -1963,10 +1970,11 @@ export class QuarkGateway {
   }
 
   async #assertLibraryAccess(quarkFid, user) {
-    let access = this.libraryAccessCache.get(user.username);
+    const key = libraryAccessKey(user);
+    let access = this.libraryAccessCache.get(key);
     if (!access || Date.now() - access.checkedAt > 60 * 1000 || !access.fids.has(quarkFid)) {
       await this.listLibrary(user);
-      access = this.libraryAccessCache.get(user.username);
+      access = this.libraryAccessCache.get(key);
     }
     if (!access?.fids?.has(quarkFid)) {
       throw new QuarkApiError('无权访问其他用户的影片目录', {
@@ -2218,10 +2226,12 @@ export class QuarkGateway {
 
       this.driveEpisodeCache.delete(replacementFid);
       this.driveEpisodeCache.delete(stagedFolder.fid);
-      this.libraryAccessCache.delete(principal.username);
+      for (const key of [...this.libraryAccessCache.keys()]) {
+        if (key.startsWith(`${principal.folder}:`)) this.libraryAccessCache.delete(key);
+      }
       this.libraryUpdateCache.clear();
       for (const [sessionId, session] of this.sessions.entries()) {
-        if (session.ownerUsername === principal.username && session.kind === 'drive' && session.driveFid === replacementFid) {
+        if (session.kind === 'drive' && session.driveFid === replacementFid) {
           this.sessions.delete(sessionId);
         }
       }
