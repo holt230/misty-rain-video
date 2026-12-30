@@ -177,17 +177,32 @@ export function parseMangoWork(response, candidate, keyword) {
   return { id: clip, video, title, category, year, latest, total };
 }
 
-export function parseMangoProgress(response, work) {
+const isMangoFullEpisode = (episode, work) => String(episode?.clip_id) === work.id
+  && String(episode.isIntact) === '1'
+  && /^\d+$/.test(String(episode.t1))
+  && !ancillary.test(clean(episode.t3))
+  && /^\d{1,12}$/.test(String(episode.video_id))
+  && episode.url === `/b/${work.id}/${episode.video_id}.html`;
+
+function mangoEpisodeTitles(pages, work) {
+  const episodes = pages.flatMap(page => page?.code === 200 && Array.isArray(page.data?.list) && clean(page.data.info?.title) === work.title
+    ? page.data.list : []);
+  return collectEpisodeTitles(
+    episodes.filter(episode => isMangoFullEpisode(episode, work)).map(episode => ({ number: Number(episode.t1), subtitle: episode.t2 })),
+    { title: work.title, latestEpisode: work.latest }
+  );
+}
+
+export function parseMangoProgress(response, work, includeEpisodeTitles = false) {
   const data = response?.data;
   if (response?.code !== 200 || !Array.isArray(data?.list) || clean(data.info?.title) !== work.title) throw unavailable();
-  const last = data.list.find(episode => String(episode.clip_id) === work.id && String(episode.isIntact) === '1'
-    && /^\d+$/.test(String(episode.t1)) && Number(episode.t1) === work.latest && !ancillary.test(clean(episode.t3))
-    && /^\d{1,12}$/.test(String(episode.video_id)) && episode.url === `/b/${work.id}/${episode.video_id}.html`);
+  const last = data.list.find(episode => isMangoFullEpisode(episode, work) && Number(episode.t1) === work.latest);
   if (!last) throw unavailable();
-  return { id: `hunantv:${work.id}`, title: work.title, category: work.category, year: work.year,
+  const progress = { id: `hunantv:${work.id}`, title: work.title, category: work.category, year: work.year,
     latestEpisode: work.latest, ...(work.total >= work.latest ? { totalEpisodes: work.total } : {}),
     completed: Boolean(work.total && work.total === work.latest),
     platform: platforms.hunantv, sourceUrl: `https://www.mgtv.com${last.url}` };
+  return includeEpisodeTitles && work.category === 'tv' ? { ...progress, episodeTitles: mangoEpisodeTitles([response], work) } : progress;
 }
 
 export function parseYangshipinProgress(html, candidate, keyword) {
@@ -242,11 +257,23 @@ export class OfficialPlatformCatalog {
     if (candidate.provider === 'hunantv') {
       const vid = candidate.url.match(/\/(\d+)\.html$/)?.[1];
       const work = parseMangoWork(await this.request(`https://pcweb.api.mgtv.com/video/info?vid=${vid}`), candidate, keyword);
-      const first = await this.request(`https://pcweb.api.mgtv.com/episode/list?video_id=${vid}&page=1`);
+      const load = page => this.request(`https://pcweb.api.mgtv.com/episode/list?video_id=${vid}&page=${page}`);
+      const first = await load(1);
       const pages = Number(first?.data?.total_page);
       if (!Number.isInteger(pages) || pages < 1 || pages > 200) throw unavailable();
-      const data = pages > 1 ? await this.request(`https://pcweb.api.mgtv.com/episode/list?video_id=${vid}&page=${pages}`) : first;
-      return parseMangoProgress(data, work);
+      const data = pages > 1 ? await load(pages) : first;
+      const progress = parseMangoProgress(data, work, includeEpisodeTitles);
+      if (includeEpisodeTitles && work.category === 'tv' && pages > 1) {
+        confirmed?.(progress);
+        const middle = pages > 2
+          ? await Promise.allSettled(Array.from({ length: Math.min(pages - 2, 3) }, (_, index) => load(index + 2)))
+          : [];
+        progress.episodeTitles = mangoEpisodeTitles(
+          [first, ...middle.flatMap(result => result.status === 'fulfilled' ? [result.value] : []), data],
+          work
+        );
+      }
+      return progress;
     }
     throw unavailable();
   }
