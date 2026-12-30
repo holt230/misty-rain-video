@@ -14,7 +14,7 @@ export function artworkUrl(value) {
   try {
     const url = new URL(String(value || '').replace(/^\/\//, 'https://'));
     if (!['http:', 'https:'].includes(url.protocol) || url.port || url.username || url.password) return '';
-    if (!/^(?:[a-z0-9-]+\.)*(?:qpic\.cn|gtimg\.cn|gtimg\.com|iqiyipic\.com|hitv\.com|alicdn\.com)$/.test(url.hostname)) return '';
+    if (!/^(?:[a-z0-9-]+\.)*(?:qpic\.cn|gtimg\.cn|gtimg\.com|iqiyipic\.com|hitv\.com|alicdn\.com|ykimg\.com)$/.test(url.hostname)) return '';
     if (/\.svg(?:$|[?#])|\.gif(?:$|[?#])/i.test(url.href)) return '';
     url.protocol = 'https:';
     return url.href;

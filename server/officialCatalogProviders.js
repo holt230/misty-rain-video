@@ -6,12 +6,44 @@ import { artworkUrl, cleanText, titleKey, scriptData, walkObjects, PLATFORM_NAME
 const categories = { '电视剧': 'tv', '电影': 'movie', '动漫': 'anime', '动画': 'anime', '综艺': 'variety' };
 const pickArtwork = (...values) => values.map(artworkUrl).find(Boolean) || '';
 const yearOf = value => String(value || '').match(/(?:19|20)\d{2}/)?.[0] || '';
+const normalizeDate = value => {
+  const text = cleanText(value, 30);
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})/) || text.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (!match) return '';
+  const [year, month, day] = match.slice(1).map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date.toISOString().slice(0, 10) : '';
+};
 const releaseDateOf = row => {
   if (row.showDate && Number.isFinite(Date.parse(row.showDate))) return cleanText(row.showDate, 30);
   const { year, month, day } = row.date || {};
   if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return '';
   const value = new Date(Date.UTC(year, month - 1, day));
   return value.getUTCFullYear() === year && value.getUTCMonth() === month - 1 && value.getUTCDate() === day ? value.toISOString().slice(0, 10) : '';
+};
+const tencentStatus = params => {
+  const direct = cleanText(params?.timelong, 80);
+  if (direct && /更新|集全|话全|期全|全\d|至\d/.test(direct)) return direct;
+  if (typeof params?.uni_imgtag === 'string' && params.uni_imgtag.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(params.uni_imgtag);
+      for (const key of ['tag_4', 'tag_3', 'tag_2']) {
+        const text = cleanText(parsed?.[key]?.text, 80);
+        if (text && /更新|集全|话全|期全|全\d|至\d/.test(text)) return text;
+      }
+    } catch { /* Ignore malformed tag payloads. */ }
+  }
+  return '';
+};
+const iqiyiStatus = (item, category) => {
+  if (category === 'movie') return '';
+  const latest = Number(item.latestOrder || 0), total = Number(item.videoCount || 0);
+  if (category === 'variety') return latest > 0 ? '更新至' + latest + '期' : '';
+  const unit = category === 'anime' ? '话' : '集';
+  if (total > 0 && latest >= total) return total + unit + '全';
+  if (latest > 0) return '更新至' + latest + unit;
+  if (total > 0) return '共' + total + unit;
+  return '';
 };
 const credits = rows => (Array.isArray(rows) ? rows : []).slice(0, 40).map(row => ({ id: '', name: cleanText(row.name || row, 100), latinName: '', role: '演员', avatar: '' })).filter(row => row.name);
 const unique = rows => [...new Map(rows.map(row => [row.catalogId, row])).values()].slice(0, 120);
@@ -109,6 +141,101 @@ export function parseMangoCatalog(data, channel) {
   return [...byId.values()].slice(0, 120);
 }
 
+export function parseTencentListPage(data, channel) {
+  if (!Array.isArray(data?.data?.CardList)) throw new Error('腾讯片单结构已变化');
+  const rows = [], category = desiredCategory(channel);
+  for (const card of data.data.CardList) {
+    const entries = Array.isArray(card?.children_list?.list?.cards) ? card.children_list.list.cards : [card];
+    for (const entry of entries) {
+      const p = entry?.params;
+      const cid = String(p?.cid || '');
+      const title = cleanText(p?.title, 160);
+      if (!/^[a-zA-Z0-9]{15}$/.test(cid) || !title) continue;
+      rows.push(seed('qq', cid, category, title, {
+        year: yearOf(p.publish_date || p.year), releaseDate: normalizeDate(p.publish_date),
+        posterUrl: pickArtwork(p.new_pic_vt, p.new_pic_hz), backdropUrl: pickArtwork(p.new_pic_hz, p.new_pic_vt),
+        subtitle: cleanText(p.second_title), summary: cleanText(p.second_title, 12000),
+        genres: cleanText(p.main_genre).split(/[\/;,，\s]+/).filter(Boolean),
+        status: tencentStatus(p), sourceUrl: 'https://v.qq.com/x/cover/' + cid + '.html'
+      }));
+    }
+  }
+  const nextContext = data.data.page_context && typeof data.data.page_context === 'object' ? data.data.page_context : null;
+  const hasNext = Boolean(data.data.has_next_page && nextContext && Object.keys(nextContext).length);
+  return { rows: unique(rows), hasNext, nextContext };
+}
+
+export function parseMangoListPage(data, channel) {
+  if (data?.code !== 200 || !Array.isArray(data?.data?.hitDocs)) throw new Error('芒果片单结构已变化');
+  const rows = [], category = desiredCategory(channel);
+  for (const item of data.data.hitDocs) {
+    const clipId = String(item?.clipId || '');
+    if (!/^\d{1,12}$/.test(clipId) || /预告|花絮/.test(item?.rightCorner?.text || '')) continue;
+    const title = cleanText(item.title, 160).split(/[\p{Extended_Pictographic}\uFE0F\u200D]/u)[0].trim();
+    if (!title) continue;
+    const rawPart = String(item.playPartId || '');
+    const playPartId = /^\d{1,12}$/.test(rawPart) ? rawPart : '';
+    const genres = (Array.isArray(item.kind) ? item.kind : cleanText(item.kind).split(/[\/;,，\s]+/))
+      .map(value => cleanText(value, 40)).filter(Boolean);
+    const actorNames = String(item.subtitle || '').split(/[,，\/、]/).map(value => value.trim()).filter(Boolean);
+    rows.push(seed('mango', clipId, category, title, {
+      year: yearOf(item.year), releaseDate: normalizeDate(item.publishTime || item.releaseTime),
+      posterUrl: pickArtwork(item.img, item.imgV, item.imgUrlH), backdropUrl: pickArtwork(item.imgUrlH, item.img),
+      subtitle: cleanText(item.story || item.subtitle), summary: cleanText(item.story || item.subtitle, 12000),
+      actors: credits(actorNames), genres, status: cleanText(item.updateInfo), videoId: playPartId,
+      sourceUrl: playPartId ? 'https://www.mgtv.com/b/' + clipId + '/' + playPartId + '.html' : 'https://www.mgtv.com/b/' + clipId + '/'
+    }));
+  }
+  return { rows: unique(rows), totalHits: Number(data.data.totalHits || 0) };
+}
+
+export function parseYoukuListPage(data, channel) {
+  const filterData = data?.data?.filterData;
+  if (!Array.isArray(filterData?.listData)) throw new Error('优酷片单结构已变化');
+  const rows = [], category = desiredCategory(channel);
+  for (const item of filterData.listData) {
+    let showId = '';
+    try {
+      const link = new URL(String(item?.videoLink || '').replace(/^\/\//, 'https://'));
+      const candidate = link.searchParams.get('s') || '';
+      if (/^[a-z0-9]{10,40}$/i.test(candidate)) showId = candidate;
+    } catch { /* Ignore malformed links. */ }
+    if (!showId && /^[a-z0-9]{10,40}$/i.test(String(item?.showId || ''))) showId = String(item.showId);
+    const title = cleanText(item?.title, 160);
+    if (!showId || !title || /广告|推广/.test(item?.leftTopText || '') || /预告|花絮/.test(item?.summary || '')) continue;
+    rows.push(seed('youku', showId, category, title, {
+      posterUrl: pickArtwork(item.img, item.vImg), backdropUrl: pickArtwork(item.hImg, item.img),
+      subtitle: cleanText(item.subTitle), summary: cleanText(item.subTitle, 12000),
+      status: cleanText(item.summary), sourceUrl: 'https://v.youku.com/video?s=' + showId
+    }));
+  }
+  const session = filterData.session && typeof filterData.session === 'object' ? filterData.session : null;
+  return { rows: unique(rows), session, hasNext: Boolean(session && rows.length) };
+}
+
+export function parseIqiyiListPage(data, channel) {
+  if (data?.code !== 'A00000' || !Array.isArray(data?.data?.list)) throw new Error('爱奇艺片单结构已变化');
+  const rows = [], category = desiredCategory(channel);
+  for (const item of data.data.list) {
+    const id = String(item?.albumId || item?.qipuId || '');
+    const title = cleanText(item?.name || item?.albumName || item?.title, 160);
+    if (!/^\d{5,18}$/.test(id) || !title || item.isAdvance) continue;
+    let url;
+    try { url = new URL(String(item.playUrl || '').replace(/^http:/i, 'https:').replace(/^\/\//, 'https://')); } catch { continue; }
+    if (url.protocol !== 'https:' || !['www.iqiyi.com', 'iqiyi.com'].includes(url.hostname) || !/^\/[va]_[a-z0-9]+\.html$/i.test(url.pathname)) continue;
+    rows.push(seed('iqiyi', id, category, title, {
+      year: yearOf(item.period || item.formatPeriod), releaseDate: normalizeDate(item.period),
+      posterUrl: pickArtwork(item.imageUrl), backdropUrl: pickArtwork(item.imageUrl),
+      subtitle: cleanText(item.focus), summary: cleanText(item.description || item.focus, 12000),
+      actors: credits(item.people?.main_charactor),
+      directors: credits(item.people?.director).map(person => ({ ...person, role: '导演' })),
+      genres: (Array.isArray(item.categories) ? item.categories : []).map(entry => cleanText(entry?.name || entry, 40)).filter(Boolean),
+      status: iqiyiStatus(item, category), sourceUrl: url.origin + url.pathname
+    }));
+  }
+  return { rows: unique(rows), hasNext: Boolean(data.data.has_next) };
+}
+
 export class OfficialCatalogProviders {
   constructor({ fetcher = globalThis.fetch, timeoutMs = 8000 } = {}) {
     this.fetcher = fetcher; this.timeoutMs = timeoutMs; this.active = 0; this.queue = []; this.pending = new Map();
@@ -121,7 +248,7 @@ export class OfficialCatalogProviders {
       try {
         let target = new URL(url);
         const allowed = ['v.qq.com', 'www.youku.com', 'mesh.if.iqiyi.com', 'dc.bz.mgtv.com', 'movie.douban.com',
-          'pbaccess.video.qq.com', 'v.youku.com', 'pcweb.api.mgtv.com'];
+          'pbaccess.video.qq.com', 'v.youku.com', 'pcweb.api.mgtv.com', 'pianku.api.mgtv.com', 'pcw-api.iqiyi.com'];
         let response;
         for (let redirect = 0; redirect < 3; redirect++) {
           if (target.protocol !== 'https:' || target.port || target.username || target.password || !allowed.includes(target.hostname)) throw new Error('片单地址无效');
@@ -170,25 +297,121 @@ export class OfficialCatalogProviders {
     }
     return {};
   }
+  async fetchTencentPages(channel, category) {
+    const channelId = { tv: '100113', movie: '100173', anime: '100119', variety: '100109' }[category];
+    const filterParams = channel === 'new' ? 'sort=83' : 'sort=75';
+    const url = 'https://pbaccess.video.qq.com/trpc.vector_layout.page_view.PageService/getPage?video_appid=3000010&vplatform=2';
+    const collected = [];
+    let pageContext = {};
+    for (let page = 1; page <= 4; page++) {
+      const payload = {
+        page_context: pageContext,
+        page_params: { page_id: 'channel_list_second_page', page_type: 'operation', channel_id: channelId, filter_params: filterParams, new_mark_label_enabled: '1' },
+        page_bypass_params: { params: { page_id: 'channel_list_second_page', page_type: 'operation', caller_id: '3000010', platform_id: '2', data_mode: 'default', user_mode: 'default' }, scene: 'operation' }
+      };
+      let parsed;
+      try {
+        const data = await this.request(url, 'json', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: 'https://v.qq.com', Referer: 'https://v.qq.com/' },
+          body: JSON.stringify(payload)
+        });
+        parsed = parseTencentListPage(data, channel);
+      } catch (error) {
+        if (page === 1) throw error;
+        break;
+      }
+      collected.push(...parsed.rows);
+      if (!parsed.hasNext || !parsed.rows.length || unique(collected).length >= 120) break;
+      pageContext = parsed.nextContext;
+    }
+    return unique(collected);
+  }
+  async fetchMangoPages(channel, category) {
+    const channelId = { tv: 2, movie: 3, anime: 50, variety: 1 }[category];
+    const sort = channel === 'new' ? 'c1' : 'c2';
+    const collected = [];
+    for (let page = 1; page <= 2; page++) {
+      const url = 'https://pianku.api.mgtv.com/rider/list/pcweb/v3?' + new URLSearchParams({
+        allowedRC: '1', platform: 'pcweb', channelId: String(channelId), pn: String(page), pc: '60',
+        hudong: '1', _support: '10000000', kind: 'a1', area: 'a1', year: 'all', chargeInfo: 'a1', sort
+      });
+      let parsed;
+      try { parsed = parseMangoListPage(await this.request(url, 'json'), channel); }
+      catch (error) { if (page === 1) throw error; break; }
+      collected.push(...parsed.rows);
+      if (!parsed.rows.length || page * 60 >= parsed.totalHits || unique(collected).length >= 120) break;
+    }
+    return unique(collected);
+  }
+  async fetchYoukuPages(channel, category) {
+    const type = { tv: '电视剧', movie: '电影', anime: '动漫', variety: '综艺' }[category];
+    const params = JSON.stringify({ type });
+    const collected = [];
+    let session = null;
+    for (let page = 1; page <= 4; page++) {
+      const query = new URLSearchParams({ params, pageNo: String(page) });
+      if (page === 1) query.set('optionRefresh', '1');
+      else if (session) query.set('session', JSON.stringify(session));
+      else break;
+      let parsed;
+      try { parsed = parseYoukuListPage(await this.request('https://www.youku.com/category/data?' + query, 'json'), channel); }
+      catch (error) { if (page === 1) throw error; break; }
+      const before = unique(collected).length;
+      collected.push(...parsed.rows);
+      const after = unique(collected).length;
+      if (!parsed.hasNext || after <= before || after >= 120) break;
+      session = parsed.session;
+    }
+    return unique(collected);
+  }
+  async fetchIqiyiPages(channel, category) {
+    const channelId = { tv: 2, movie: 1, anime: 4, variety: 6 }[category];
+    const mode = channel === 'new' ? '4' : '24';
+    const collected = [];
+    for (let page = 1; page <= 3; page++) {
+      const url = 'https://pcw-api.iqiyi.com/search/recommend/list?' + new URLSearchParams({
+        channel_id: String(channelId), data_type: '1', mode, page_id: String(page), ret_num: '48'
+      });
+      let parsed;
+      try { parsed = parseIqiyiListPage(await this.request(url, 'json'), channel); }
+      catch (error) { if (page === 1) throw error; break; }
+      collected.push(...parsed.rows);
+      if (!parsed.hasNext || !parsed.rows.length || unique(collected).length >= 120) break;
+    }
+    return unique(collected);
+  }
   async fetch(platform, channel) {
     const category = desiredCategory(channel);
     let rows;
     if (platform === 'qq') {
-      const path = { tv: 'tv', movie: 'movie', anime: 'cartoon', variety: 'variety' }[category];
-      rows = parseTencentCatalog(await this.request('https://v.qq.com/channel/' + path), channel);
+      try { rows = await this.fetchTencentPages(channel, category); } catch { rows = []; }
+      if (!rows.length) {
+        const path = { tv: 'tv', movie: 'movie', anime: 'cartoon', variety: 'variety' }[category];
+        rows = parseTencentCatalog(await this.request('https://v.qq.com/channel/' + path), channel);
+      }
     } else if (platform === 'youku') {
-      const path = { tv: 'webtv', movie: 'webmovie', anime: 'webcomic', variety: 'webvariety' }[category];
-      rows = parseYoukuCatalog(await this.request('https://www.youku.com/ku/' + path), channel);
+      try { rows = await this.fetchYoukuPages(channel, category); } catch { rows = []; }
+      if (!rows.length) {
+        const path = { tv: 'webtv', movie: 'webmovie', anime: 'webcomic', variety: 'webvariety' }[category];
+        rows = parseYoukuCatalog(await this.request('https://www.youku.com/ku/' + path), channel);
+      }
     } else if (platform === 'iqiyi') {
-      const path = { tv: 'tv', movie: 'film', anime: 'cartoon', variety: 'variety' }[category];
-      const params = new URLSearchParams({ uid: '', vip: '0', auth: '', device: crypto.randomUUID(), scale: '100', brightness: 'dark',
-        pcv: '17.112.26935', v: '17.112.26935', width: '1280', mode: 'page', page: '1', conduit_id: 'PPStream',
-        from: 'webapp', agenttype: '1', platformcode: 'b6c13e26323c537d' });
-      rows = parseIqiyiCatalog(await this.request('https://mesh.if.iqiyi.com/portal/lw/v7/channel/' + path + '?' + params, 'json'), channel);
+      try { rows = await this.fetchIqiyiPages(channel, category); } catch { rows = []; }
+      if (!rows.length) {
+        const path = { tv: 'tv', movie: 'film', anime: 'cartoon', variety: 'variety' }[category];
+        const params = new URLSearchParams({ uid: '', vip: '0', auth: '', device: crypto.randomUUID(), scale: '100', brightness: 'dark',
+          pcv: '17.112.26935', v: '17.112.26935', width: '1280', mode: 'page', page: '1', conduit_id: 'PPStream',
+          from: 'webapp', agenttype: '1', platformcode: 'b6c13e26323c537d' });
+        rows = parseIqiyiCatalog(await this.request('https://mesh.if.iqiyi.com/portal/lw/v7/channel/' + path + '?' + params, 'json'), channel);
+      }
     } else if (platform === 'mango') {
-      const id = crypto.randomUUID(), channelId = { tv: 4, movie: 9, anime: 8, variety: 6 }[category];
-      const url = 'https://dc.bz.mgtv.com/dynamic/v1/channel/index/' + id + '/9.0.9/10_15/10000000/space/0/4/' + channelId + '?osType=mac&device=pc';
-      rows = parseMangoCatalog(await this.request(url, 'json'), channel);
+      try { rows = await this.fetchMangoPages(channel, category); } catch { rows = []; }
+      if (!rows.length) {
+        const id = crypto.randomUUID(), channelId = { tv: 4, movie: 9, anime: 8, variety: 6 }[category];
+        const url = 'https://dc.bz.mgtv.com/dynamic/v1/channel/index/' + id + '/9.0.9/10_15/10000000/space/0/4/' + channelId + '?osType=mac&device=pc';
+        rows = parseMangoCatalog(await this.request(url, 'json'), channel);
+      }
     } else throw new Error('未知的平台');
     if (!rows.length) throw new Error(PLATFORM_NAMES[platform] + '暂未返回可识别的作品');
     if (channel === 'new') rows = rows.filter(row => row.releaseDate && Number.isFinite(Date.parse(row.releaseDate)) && Date.parse(row.releaseDate) <= Date.now()

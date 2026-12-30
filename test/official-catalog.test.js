@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { scriptData, artworkUrl, catalogIdFromPath } from '../server/officialCatalogData.js';
-import { parseTencentCatalog, parseYoukuCatalog, parseIqiyiCatalog, parseMangoCatalog, OfficialCatalogProviders } from '../server/officialCatalogProviders.js';
+import {
+  parseTencentCatalog, parseYoukuCatalog, parseIqiyiCatalog, parseMangoCatalog,
+  parseTencentListPage, parseYoukuListPage, parseIqiyiListPage, parseMangoListPage,
+  OfficialCatalogProviders
+} from '../server/officialCatalogProviders.js';
 import { OfficialCatalogService, mergeOfficialCatalog } from '../server/officialCatalog.js';
 import { handleApiRequest } from '../server/api.js';
 
@@ -197,4 +201,137 @@ test('资源搜索只附带相同片名、分类和年份的资料别名，存�
   assert.deepEqual(payload.data.merged_by_type.quark.map(row => row.work_title_aliases), [['The Shawshank Redemption', '月黑高飞'], undefined, undefined]);
   assert.deepEqual(await catalog.matchingAliases({ ...series, category: 'tv' }), ['Silent Echoes']);
   assert.deepEqual(await catalog.matchingAliases({ ...series, category: 'anime' }), []);
+});
+
+test('paginated list parsers decode Tencent, Mango, Youku and iQIYI list APIs and allow ykimg artwork', () => {
+  assert.equal(artworkUrl('http://m.ykimg.com/0583000067890abc.jpg'), 'https://m.ykimg.com/0583000067890abc.jpg');
+
+  const qq = parseTencentListPage({
+    data: {
+      has_next_page: true,
+      page_context: { page_index: '2' },
+      CardList: [{
+        children_list: {
+          list: {
+            cards: [
+              { params: { cid: 'mzc002001w361jz', title: '尚公主', second_title: '古装大剧', publish_date: '2026-04-10',
+                new_pic_vt: 'http://puui.qpic.cn/vcover_vt_pic/0/test.jpg', new_pic_hz: 'https://puui.qpic.cn/vcover_hz_pic/0/test.jpg',
+                main_genre: '古装/爱情', uni_imgtag: JSON.stringify({ tag_4: { text: '更新至16集' } }) } },
+              { params: { cid: 'bad', title: '无效ID' } }
+            ]
+          }
+        }
+      }]
+    }
+  }, 'tv');
+  assert.equal(qq.rows.length, 1);
+  assert.equal(qq.rows[0].title, '尚公主');
+  assert.equal(qq.rows[0].year, '2026');
+  assert.equal(qq.rows[0].releaseDate, '2026-04-10');
+  assert.equal(qq.rows[0].status, '更新至16集');
+  assert.deepEqual(qq.rows[0].genres, ['古装', '爱情']);
+  assert.equal(qq.hasNext, true);
+  assert.deepEqual(qq.nextContext, { page_index: '2' });
+
+  const mango = parseMangoListPage({
+    code: 200,
+    data: {
+      totalHits: 120,
+      hitDocs: [
+        { clipId: '817372', playPartId: '24769759', title: '好剧🔥', year: '2026', img: 'https://1img.hitv.com/v.jpg',
+          imgUrlH: 'https://1img.hitv.com/h.jpg', updateInfo: '更新至20集', story: '精彩剧情', subtitle: '演员甲,演员乙', kind: ['都市', '爱情'] },
+        { clipId: '817373', title: '预告片', rightCorner: { text: '预告' } }
+      ]
+    }
+  }, 'tv');
+  assert.equal(mango.rows.length, 1);
+  assert.equal(mango.rows[0].title, '好剧');
+  assert.equal(mango.rows[0].videoId, '24769759');
+  assert.equal(mango.rows[0].actors.length, 2);
+  assert.equal(mango.totalHits, 120);
+
+  const youku = parseYoukuListPage({
+    data: {
+      filterData: {
+        session: { offset: 24 },
+        listData: [
+          { title: '优酷好剧', subTitle: '热血故事', summary: '更新至18集', img: '//m.ykimg.com/poster.jpg',
+            videoLink: '//v.youku.com/v_nextstage/id_abc.html?s=efbfbd1234567890' },
+          { title: '广告片', leftTopText: '广告', videoLink: '//v.youku.com/v_nextstage/id_ad.html?s=efbfbd1234567891' }
+        ]
+      }
+    }
+  }, 'tv');
+  assert.equal(youku.rows.length, 1);
+  assert.equal(youku.rows[0].providerId, 'efbfbd1234567890');
+  assert.equal(youku.rows[0].posterUrl, 'https://m.ykimg.com/poster.jpg');
+  assert.equal(youku.hasNext, true);
+
+  const iqiyi = parseIqiyiListPage({
+    code: 'A00000',
+    data: {
+      has_next: 1,
+      list: [
+        { albumId: 5033289882239001, name: '奇异好剧', playUrl: 'http://www.iqiyi.com/v_1nj820ys5vg.html',
+          imageUrl: 'http://pic1.iqiyipic.com/image/test.jpg', period: '2026-04-08', focus: '悬疑烧脑',
+          description: '完整简介', latestOrder: 12, videoCount: 24, people: { main_charactor: [{ name: '主角甲' }] } },
+        { albumId: 5033289882239002, name: '即将上线', playUrl: 'https://www.iqiyi.com/v_1nj820ys5vh.html', isAdvance: true }
+      ]
+    }
+  }, 'tv');
+  assert.equal(iqiyi.rows.length, 1);
+  assert.equal(iqiyi.rows[0].sourceUrl, 'https://www.iqiyi.com/v_1nj820ys5vg.html');
+  assert.equal(iqiyi.rows[0].status, '更新至12集');
+  assert.equal(iqiyi.rows[0].releaseDate, '2026-04-08');
+  assert.equal(iqiyi.hasNext, true);
+});
+
+test('OfficialCatalogProviders paginates multi-page lists, tolerates later-page errors, and falls back to homepage on page 1 error', async () => {
+  const requests = [];
+  const providers = new OfficialCatalogProviders({
+    fetcher: async (input, init) => {
+      const url = new URL(input);
+      requests.push({ host: url.hostname, path: url.pathname, query: url.search, body: init?.body || '' });
+      if (url.hostname === 'pcw-api.iqiyi.com') {
+        const page = Number(url.searchParams.get('page_id'));
+        if (page === 2) return new Response('upstream error', { status: 502 });
+        return Response.json({
+          code: 'A00000',
+          data: {
+            has_next: 1,
+            list: [{ albumId: 100000 + page, name: '爱奇艺剧' + page, playUrl: 'https://www.iqiyi.com/v_abc12345.html', imageUrl: art }]
+          }
+        });
+      }
+      if (url.hostname === 'www.youku.com' && url.pathname === '/category/data') {
+        const page = Number(url.searchParams.get('pageNo'));
+        if (page === 1) {
+          assert.equal(url.searchParams.get('optionRefresh'), '1');
+          return Response.json({ data: { filterData: { session: { next: 2 }, listData: [
+            { title: '优酷剧1', videoLink: '//v.youku.com/v_show/id_1.html?s=abcdef123456', img: '//m.ykimg.com/1.jpg' }
+          ] } } });
+        }
+        assert.equal(url.searchParams.get('optionRefresh'), null);
+        assert.ok(url.searchParams.get('session'));
+        return Response.json({ data: { filterData: { session: null, listData: [
+          { title: '优酷剧2', videoLink: '//v.youku.com/v_show/id_2.html?s=abcdef123457', img: '//m.ykimg.com/2.jpg' }
+        ] } } });
+      }
+      if (url.hostname === 'pbaccess.video.qq.com') return new Response('unavailable', { status: 503 });
+      if (url.hostname === 'v.qq.com') {
+        return new Response('<script>window.__vikor__context__={ssrPayloads:{_piniaState:{rows:[{type:"focus",reportType:"cid",cid:"mzc002001w361jz",categoryType:"2",mzTitle:"兜底剧"}]}}};</script>');
+      }
+      throw new Error('unexpected ' + input);
+    }
+  });
+
+  const iqiyiRows = await providers.fetch('iqiyi', 'tv');
+  assert.equal(iqiyiRows.length, 1);
+  assert.equal(iqiyiRows[0].title, '爱奇艺剧1');
+
+  const youkuRows = await providers.fetch('youku', 'tv');
+  assert.deepEqual(youkuRows.map(row => row.title), ['优酷剧1', '优酷剧2']);
+
+  const qqFallbackRows = await providers.fetch('qq', 'tv');
+  assert.deepEqual(qqFallbackRows.map(row => row.title), ['兜底剧']);
 });
