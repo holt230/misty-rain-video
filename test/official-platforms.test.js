@@ -230,3 +230,31 @@ test('优酷普通 VIP 更新2集、SVIP正片到第3集时采纳3集，预告�
   component.itemList[0].action = { ...playable.action, extra: { showId: 'otherAlbum' } };
   assert.throws(() => parseYoukuProgress(html(base), work, title));
 });
+
+test('芒果电视剧在请求分集标题时汇总各页正片 t2 标题，忽略预告看点与彩蛋', async () => {
+  const first = structuredClone(fixture.mangoFirst);
+  const last = structuredClone(fixture.mangoLast);
+  first.data.list[0].t2 = '牡丹花开初相逢';
+  first.data.list.push({
+    ...first.data.list[0],
+    t1: '1',
+    t2: '看点标题不应覆盖正片',
+    t3: '《国色芳华》第1集看点：看点标题不应覆盖正片',
+    isIntact: '3'
+  });
+  last.data.list.find(e => e.t1 === '32').t2 = '芳华终成正果';
+  const service = new OfficialProgressService({ fetchImpl: async input => {
+    const url = new URL(input);
+    if (url.hostname === 'pbaccess.video.qq.com') return Response.json(fixture.discovery);
+    if (url.pathname === '/video/info') return Response.json(fixture.mangoInfo);
+    if (url.pathname === '/episode/list') return Response.json(url.searchParams.get('page') === '2' ? last : first);
+    assert.fail(`Unexpected ${url.href}`);
+  } });
+  const plain = await service.lookup('国色芳华', { category: 'tv' });
+  assert.equal(plain.works[0].episodeTitles, undefined);
+  const withTitles = await service.lookup('国色芳华', { category: 'tv', includeEpisodeTitles: true });
+  assert.equal(withTitles.status, 'confirmed');
+  assert.equal(withTitles.works[0].platform, '芒果TV');
+  assert.equal(withTitles.works[0].episodeTitles[1], '牡丹花开初相逢');
+  assert.equal(withTitles.works[0].episodeTitles[32], '芳华终成正果');
+});
