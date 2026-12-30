@@ -29,7 +29,6 @@ const parseUsers = value => {
   if (!Array.isArray(parsed) || !parsed.length) throw new Error('APP_USERS_JSON 至少需要配置一个用户');
 
   const usernames = new Set();
-  const folders = new Set();
   return parsed.map((item, index) => {
     const username = String(item?.username || '').trim();
     const password = String(item?.password || '');
@@ -43,9 +42,7 @@ const parseUsers = value => {
     }
     if (!password) throw new Error(`APP_USERS_JSON 用户 ${username} 缺少密码`);
     if (usernames.has(username)) throw new Error(`APP_USERS_JSON 用户名重复：${username}`);
-    if (folders.has(folder)) throw new Error(`APP_USERS_JSON 网盘目录重复：${folder}`);
     usernames.add(username);
-    folders.add(folder);
     return { username, password, folder, role };
   });
 };
@@ -93,15 +90,18 @@ export class AuthService {
     this.keyPath = path.resolve(dataDir, '.auth_key');
     this.key = this.#loadKey();
     this.sessionDays = Math.min(365, Math.max(1, Number(process.env.AUTH_SESSION_DAYS) || DEFAULT_SESSION_DAYS));
-    this.users = parseUsers(process.env.APP_USERS_JSON).map(item => {
+    const parsedUsers = parseUsers(process.env.APP_USERS_JSON);
+    this.adminFolders = new Set(parsedUsers.filter(item => item.role === 'admin').map(item => item.folder));
+    this.users = parsedUsers.map(item => {
       const salt = crypto.createHmac('sha256', this.key).update(`password:${item.username}`).digest();
       const passwordHash = crypto.scryptSync(item.password, salt, 32);
+      const includeLegacyRoot = item.role === 'admin' || this.adminFolders.has(item.folder);
       const version = crypto.createHmac('sha256', this.key)
         .update(`${item.username}\0${item.folder}\0${item.role}\0`)
         .update(passwordHash)
         .digest('base64url')
         .slice(0, 22);
-      return { username: item.username, folder: item.folder, role: item.role, passwordHash, salt, version };
+      return { username: item.username, folder: item.folder, role: item.role, includeLegacyRoot, passwordHash, salt, version };
     });
     this.userMap = new Map(this.users.map(user => [user.username, user]));
     this.failures = new Map();
@@ -109,6 +109,23 @@ export class AuthService {
 
   publicUser(user) {
     return user ? { username: user.username, folder: user.folder, role: user.role } : null;
+  }
+
+  usersForFolder(folder) {
+    return this.users.filter(user => user.folder === folder);
+  }
+
+  isAdminFolder(folder) {
+    return this.adminFolders.has(folder);
+  }
+
+  usesPrimaryProfileDir(user) {
+    if (!user?.folder) return true;
+    const peers = this.usersForFolder(user.folder);
+    if (peers.length <= 1) return true;
+    if (user.username === user.folder) return true;
+    const admins = peers.filter(peer => peer.role === 'admin');
+    return user.role === 'admin' && admins.length === 1 && !peers.some(peer => peer.username === user.folder);
   }
 
   assertSameOrigin(request) {

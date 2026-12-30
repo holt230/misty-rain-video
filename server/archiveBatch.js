@@ -7,7 +7,7 @@ import { hasConflictingOfficialEditions, sameWorkEdition, searchTitleKey } from 
 import { fileSourceColor, leastCompatibleColor, sourceColor, sourceColorRank } from './sourceColor.js';
 
 const digest = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
-const titleKey = (input, user) => `${user.username}\n${input.category}\n${searchTitleKey(input.title)}`;
+const titleKey = (input, user) => `${user.folder || user.username}\n${input.category}\n${searchTitleKey(input.title)}`;
 const sourceFingerprint = card => card ? digest([card.quarkFid, card.quarkShareUrl || '', card.quarkPasscode || '',
   card.quarkSelectionFids === undefined ? null : card.quarkSelectionFids]) : '';
 
