@@ -1,8 +1,8 @@
 import { authFetch } from './authService';
 import { apiUrl } from './appUrl';
 
-export type DanmakuPlatform = 'qq' | 'qiyi' | 'youku';
-export const platformLabels = { qq: '腾讯视频', qiyi: '爱奇艺', youku: '优酷' };
+export type DanmakuPlatform = 'qq' | 'qiyi' | 'youku' | 'imgo';
+export const platformLabels = { qq: '腾讯视频', qiyi: '爱奇艺', youku: '优酷', imgo: '芒果TV' };
 export interface DanmakuInput {
   mediaKey: string; title: string; category: string; episodeNumber: number; episodeTitle: string;
 }

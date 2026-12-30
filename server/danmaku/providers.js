@@ -2,15 +2,15 @@ import crypto from 'node:crypto';
 import { inflateSync } from 'node:zlib';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 
-export const platforms = { qq: '腾讯视频', qiyi: '爱奇艺', youku: '优酷' };
-export const segmentSeconds = { qq: 30, qiyi: 300, youku: 60 };
+export const platforms = { qq: '腾讯视频', qiyi: '爱奇艺', youku: '优酷', imgo: '芒果TV' };
+export const segmentSeconds = { qq: 30, qiyi: 300, youku: 60, imgo: 60 };
 const fail = message => Object.assign(new Error(message), { code: 'DANMAKU_UNAVAILABLE', statusCode: 502 });
 const md5 = value => crypto.createHash('md5').update(value).digest('hex');
 const array = value => value == null ? [] : Array.isArray(value) ? value : [value];
 
 // Fixed upstreams only. User input is never fetched as a URL; redirects are rejected.
 export async function upstream(url, options = {}) {
-  const allowed = new Set(['api.so.360kan.com', 'api.web.360kan.com', 'pbaccess.video.qq.com', 'dm.video.qq.com', 'cmts.iqiyi.com', 'pcw-api.iq.com', 'acs.youku.com', 'log.mmstat.com']);
+  const allowed = new Set(['api.so.360kan.com', 'api.web.360kan.com', 'pbaccess.video.qq.com', 'dm.video.qq.com', 'cmts.iqiyi.com', 'pcw-api.iq.com', 'acs.youku.com', 'log.mmstat.com', 'galaxy.bz.mgtv.com']);
   const parsed = new URL(url);
   if (parsed.protocol !== 'https:' || !allowed.has(parsed.hostname) || parsed.port || parsed.username || parsed.password) throw fail('弹幕数据地址无效');
   const response = await fetch(parsed, {
@@ -44,12 +44,20 @@ export function parseVideoUrl(value) {
       if (!/^X[a-zA-Z0-9=]{4,79}$/.test(id || '')) return null;
       return { platform, id, url: `https://v.youku.com/v_show/id_${id}.html` };
     }
+    if (['www.mgtv.com', 'm.mgtv.com', 'mgtv.com'].includes(url.hostname)) {
+      const match = url.pathname.match(/^\/b\/(\d{1,12})\/(\d{1,12})\.html$/);
+      if (!match) return null;
+      return { platform: 'imgo', id: `${match[1]}_${match[2]}`, url: `https://www.mgtv.com/b/${match[1]}/${match[2]}.html` };
+    }
     return id && id.length < 80 ? { platform, id, url: `https://${url.hostname}${url.pathname}` } : null;
   } catch { return null; }
 }
 export function validateSource(source) {
   if (!source || !Object.hasOwn(platforms, source.platform)) throw fail('请选择有效的弹幕来源');
-  const pattern = source.platform === 'qq' ? /^[a-zA-Z0-9]{11}$/ : source.platform === 'qiyi' ? /^\d{4,20}$/ : /^X[a-zA-Z0-9=]{4,79}$/;
+  const pattern = source.platform === 'qq' ? /^[a-zA-Z0-9]{11}$/
+    : source.platform === 'qiyi' ? /^\d{4,20}$/
+    : source.platform === 'imgo' ? /^\d{1,12}_\d{1,12}$/
+    : /^X[a-zA-Z0-9=]{4,79}$/;
   if (!pattern.test(source.id)) throw fail('弹幕剧集编号无效');
   return source;
 }
@@ -92,11 +100,28 @@ export function parseYouku(data, start, end) {
   }), start, end);
 }
 
+const rgbColor = rgb => {
+  if (!rgb || typeof rgb !== 'object') return '';
+  const [r, g, b] = [rgb.r, rgb.g, rgb.b].map(Number);
+  if (![r, g, b].every(n => Number.isInteger(n) && n >= 0 && n <= 255)) return '';
+  return '#' + [r, g, b].map(n => n.toString(16).padStart(2, '0')).join('');
+};
+export function parseMango(data, start, end) {
+  if (data?.status !== 0 || !data?.data || typeof data.data !== 'object') throw fail('芒果TV弹幕暂不可用，请稍后刷新');
+  const items = Array.isArray(data.data.items) ? data.data.items : [];
+  return clean(items.map(item => ({
+    time: Number(item.time) / 1000,
+    text: item.content,
+    color: color(rgbColor(item.v2_color?.color_left) || item.color),
+    mode: Number(item.v2_position) === 1 ? 'top' : Number(item.v2_position) === 2 ? 'bottom' : 'rtl'
+  })), start, end);
+}
+
 export class DanmakuProviders {
   constructor(request = upstream) { this.request = request; this.guest = null; this.guestTask = null; }
   async resolveUrl(url) {
     const source = parseVideoUrl(url);
-    if (!source) throw fail('请粘贴腾讯、爱奇艺或优酷的具体剧集链接');
+    if (!source) throw fail('请粘贴腾讯、爱奇艺、优酷或芒果TV的具体剧集链接');
     if (source.platform === 'qiyi') {
       const result = await this.request(`https://pcw-api.iq.com/api/decode/${source.id}?platformId=3&modeCode=intl&langCode=sg`);
       // Preserve TVIDs as strings even when they exceed JavaScript's safe integer range.
@@ -133,6 +158,14 @@ export class DanmakuProviders {
       const id = source.id;
       const result = await this.request(`https://cmts.iqiyi.com/bullet/${id.slice(-4, -2)}/${id.slice(-2)}/${id}_300_${index + 1}.z`);
       return parseIqiyi(result.bytes, start, end);
+    }
+    if (source.platform === 'imgo') {
+      const [cid, vid] = source.id.split('_');
+      const params = new URLSearchParams({ version: '3.0.0', vid, cid, time: String(start * 1000) });
+      const result = await this.request(`https://galaxy.bz.mgtv.com/rdbarrage?${params}`, {
+        headers: { Referer: 'https://www.mgtv.com/' }
+      });
+      return parseMango(result.json(), start, end);
     }
     // Only guest tokens, held in memory. Never read or log a user's login cookies.
     for (let attempt = 0; attempt < 2; attempt++) {
