@@ -282,11 +282,11 @@ onBeforeUnmount(() => {
         <p v-if="message" class="danmaku-help">{{ message }}</p>
         <div class="danmaku-actions">
           <button type="button" :disabled="loading || matching" @click="refresh">刷新弹幕</button>
-          <template v-if="source?.workId"><button v-for="platform in (['qq', 'qiyi', 'youku'] as DanmakuPlatform[])" :key="platform" type="button" :disabled="matching || source.platform === platform" @click="choose(source.workId, platform)">{{ platformLabels[platform] }}</button></template>
+          <template v-if="source?.workId"><button v-for="platform in (['qq', 'qiyi', 'youku', 'imgo'] as DanmakuPlatform[])" :key="platform" type="button" :disabled="matching || source.platform === platform" @click="choose(source.workId, platform)">{{ platformLabels[platform] }}</button></template>
         </div>
         <form class="danmaku-search" @submit.prevent="match(query)">
           <label for="danmaku-link">手动关联本集平台链接</label>
-          <div><input id="danmaku-link" v-model="query" maxlength="1000" placeholder="腾讯 / 爱奇艺 / 优酷剧集链接" /><button type="submit" :disabled="matching || !query.trim()">关联</button></div>
+          <div><input id="danmaku-link" v-model="query" maxlength="1000" placeholder="腾讯 / 爱奇艺 / 优酷 / 芒果TV剧集链接" /><button type="submit" :disabled="matching || !query.trim()">关联</button></div>
         </form>
         <div class="danmaku-offset"><span>时间校准：{{ offset > 0 ? '+' : '' }}{{ offset }} 秒</span><div><button type="button" :disabled="offset <= -300" @click="offset = Math.max(-300, offset - 1)">提前 1 秒</button><button type="button" @click="offset = 0">重置</button><button type="button" :disabled="offset >= 300" @click="offset = Math.min(300, offset + 1)">延后 1 秒</button></div></div>
         <p class="danmaku-help">使用播放条右侧的横屏图标，弹幕会随视频一起飘屏。获取时间不代表平台数据的实时更新时间。</p>

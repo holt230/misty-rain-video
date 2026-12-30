@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DanmakuProviders, parseVideoUrl, parseTencent, parseIqiyi, parseYouku, validateSource, upstream } from '../server/danmaku/providers.js';
+import { DanmakuProviders, parseVideoUrl, parseTencent, parseIqiyi, parseYouku, parseMango, validateSource, upstream } from '../server/danmaku/providers.js';
 import { DanmakuCatalog, automaticWork, missingEpisode } from '../server/danmaku/catalog.js';
 import { DanmakuService } from '../server/danmaku/service.js';
 import { handleApiRequest } from '../server/api.js';
@@ -270,4 +270,54 @@ test('a failed refresh retains cached comments and an immediate manual retry rep
   fail = false;
   const fresh = await service.segment(source, 0, true);
   assert.equal(fresh.stale, false); assert.equal(fresh.comments[0].text, '3');
+});
+
+test('MangoTV episode links, rdbarrage parser, and 360kan imgo catalogue matching work end-to-end', async t => {
+  const canonical = 'https://www.mgtv.com/b/801520/24931282.html';
+  for (const url of [canonical, 'http://www.mgtv.com/b/801520/24931282.html?cxid=90f0zbamf', 'https://m.mgtv.com/b/801520/24931282.html']) {
+    assert.deepEqual(parseVideoUrl(url), { platform: 'imgo', id: '801520_24931282', url: canonical });
+  }
+  for (const url of ['https://www.mgtv.com/b/801520/', 'https://www.mgtv.com.evil.com/b/801520/24931282.html', 'https://www.mgtv.com:444/b/801520/24931282.html']) {
+    assert.equal(parseVideoUrl(url), null, url);
+  }
+  assert.throws(() => validateSource({ platform: 'imgo', id: '801520' }));
+  assert.deepEqual(validateSource({ platform: 'imgo', id: '801520_24931282' }), { platform: 'imgo', id: '801520_24931282' });
+
+  const parsed = parseMango({
+    status: 0,
+    data: {
+      items: [
+        { time: 60262, content: '来看美顺了', v2_color: { color_left: { r: 255, g: 111, b: 0 } }, v2_position: 1 },
+        { time: 60262, content: '来看美顺了' },
+        { time: 120000, content: '超出本段' }
+      ]
+    }
+  }, 60, 120);
+  assert.deepEqual(parsed, [{ time: 60.262, text: '来看美顺了', color: '#ff6f00', mode: 'top' }]);
+  assert.deepEqual(parseMango({ status: 0, data: { items: null } }, 3600, 3660), []);
+  assert.throws(() => parseMango({ status: 202, data: {} }, 0, 60));
+
+  const seen = [];
+  const provider = new DanmakuProviders(async url => {
+    seen.push(url);
+    return response({ status: 0, data: { items: [{ time: 60500, content: '美顺与长生' }] } });
+  });
+  const comments = await provider.segment({ platform: 'imgo', id: '801520_24931282' }, 1);
+  assert.equal(comments.length, 1);
+  assert.match(seen[0], /galaxy\.bz\.mgtv\.com\/rdbarrage\?.*vid=24931282.*cid=801520.*time=60000/);
+
+  const catalog = new DanmakuCatalog(async url => {
+    if (url.includes('/index?')) return response({ code: 0, data: { longData: { rows: [
+      { titleTxt: '美顺与长生', year: '2026', cat_id: '2', en_id: 'QLlsbX7oRzHtM3', playlinks: { imgo: 'http://www.mgtv.com/b/801520/24932920.html?cxid=90f0zbamf' } }
+    ] } } });
+    return response({ data: { id: '999', title: '美顺与长生', pubdate: '2026', allepidetail: { imgo: [
+      { playlink_num: '1', url: 'http://www.mgtv.com/b/801520/24931282.html?cxid=90f0zbamf' }
+    ] } } });
+  });
+  const service = new DanmakuService(directory(t), { catalog, providers: provider });
+  const matched = await service.match('alice', { mediaKey: 'ms-1', title: '美顺与长生', category: 'tv', episodeNumber: 1, episodeTitle: '第1集' });
+  assert.equal(matched.status, 'matched');
+  assert.equal(matched.selected.platform, 'imgo');
+  assert.equal(matched.selected.id, '801520_24931282');
+  assert.equal(matched.selected.segmentSeconds, 60);
 });
