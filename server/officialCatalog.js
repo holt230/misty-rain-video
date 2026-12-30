@@ -68,7 +68,7 @@ export class OfficialCatalogService extends CatalogService {
       const key = platform + '-' + channel;
       try {
         const feed = JSON.parse(await fs.readFile(path.join(this.officialDirectory, key + '.json'), 'utf8'));
-        if (feed.version === 1 && feed.platform === platform && feed.channel === channel && Array.isArray(feed.items)
+        if (feed.version === 2 && feed.platform === platform && feed.channel === channel && Array.isArray(feed.items)
           && Number.isFinite(Date.parse(feed.updatedAt))) this.platformFeeds.set(key, feed);
       } catch { /* First load has no previous snapshot. */ }
     }
@@ -85,7 +85,7 @@ export class OfficialCatalogService extends CatalogService {
     const task = (async () => {
       try {
         const items = (await this.providers.fetch(platform, channel)).map((row, order) => ({ ...row, order }));
-        const feed = { version: 1, platform, channel, items, updatedAt: new Date(this.now()).toISOString() };
+        const feed = { version: 2, platform, channel, items, updatedAt: new Date(this.now()).toISOString() };
         await this.writeOfficial(key, feed); this.platformFeeds.set(key, feed); this.platformFailures.delete(key);
       } catch (error) {
         this.platformFailures.set(key, { at: this.now(), message: cleanText(error.message, 100) });

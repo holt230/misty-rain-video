@@ -233,7 +233,7 @@ export class CatalogService {
     const task = (async () => {
       const response = await this.fetcher(url, {
         redirect: 'error',
-        headers: { 'User-Agent': 'MistyRainVideo/1.0', Referer: url.includes('alicdn.com') ? 'https://www.youku.com/' : url.includes('iqiyipic.com') ? 'https://www.iqiyi.com/' : url.includes('hitv.com') ? 'https://www.mgtv.com/' : url.includes('qpic.cn') || url.includes('gtimg.') ? 'https://v.qq.com/' : 'https://movie.douban.com/', Accept: 'image/jpeg,image/png,image/webp' },
+        headers: { 'User-Agent': 'MistyRainVideo/1.0', Referer: url.includes('alicdn.com') || url.includes('ykimg.com') ? 'https://www.youku.com/' : url.includes('iqiyipic.com') ? 'https://www.iqiyi.com/' : url.includes('hitv.com') ? 'https://www.mgtv.com/' : url.includes('qpic.cn') || url.includes('gtimg.') ? 'https://v.qq.com/' : 'https://movie.douban.com/', Accept: 'image/jpeg,image/png,image/webp' },
         signal: AbortSignal.timeout(8_000)
       });
       const contentType = response.headers.get('content-type')?.split(';')[0];
